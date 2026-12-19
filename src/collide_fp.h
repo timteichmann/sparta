@@ -36,6 +36,8 @@ class CollideFP : public CollideVSS {
   // per-cell results of the last collision step
   // allocated for owned cells
 
+  int nmodecell;        // # of owned cells with valid fpmode values
+  bigint ncollstep;     // # of collision steps performed
   int *fpmode;          // per cell: 1 = FP, 0 = DSMC, -1 = < 2 particles
   double *dt_tauc;      // per cell: dt / mean collision time
   double *dx_lambda;    // per cell: cell size / mean free path

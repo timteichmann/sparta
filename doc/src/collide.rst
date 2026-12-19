@@ -331,7 +331,9 @@ single species, and vibrational energy that is discrete or not tracked
 (:doc:`collide\_modify <collide_modify>` *vibrate discrete* or *no*);
 species with vibrational energy must have a single vibrational mode.
 Gas-phase chemistry, if defined by the :doc:`react <react>` command,
-only occurs in DSMC cells.
+only occurs in DSMC cells.  The :doc:`compute fp/grid <compute_fp_grid>`
+command outputs which cells used the Fokker-Planck model and their
+switching criteria.
 
 
 ----------
@@ -367,7 +369,7 @@ support the ambipolar approximation.
 **Related commands:**
 
 :doc:`collide\_modify <collide_modify>`, :doc:`mixture <mixture>`,
-:doc:`react <react>`
+:doc:`react <react>`, :doc:`compute fp/grid <compute_fp_grid>`
 
 **Default:**
 

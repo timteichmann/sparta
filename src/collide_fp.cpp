@@ -154,11 +154,14 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
   skipflag = NULL;
   fpmode = NULL;
   dt_tauc = dx_lambda = NULL;
+  nmodecell = 0;
 
   npmax_fp = 0;
   erot_old = evib_old = NULL;
   lev_old = NULL;
   fplist = NULL;
+
+  ncollstep = 0;
 
   irregular = NULL;
   maxsend = maxrecv = 0;
@@ -275,6 +278,8 @@ void CollideFP::collisions()
     else fpmode[icell] = 0;
   }
 
+  nmodecell = nlocal;
+
   // random interpolation finds cells by their IDs in the grid hash
 
   if (interp) {
@@ -288,6 +293,7 @@ void CollideFP::collisions()
     if (fpmode[icell] != 1) continue;
     fp_update_cell(icell,cinfo[icell].count);
   }
+  ncollstep++;
 
   // DSMC in all other cells, cellskip = 1 for FP cells
 

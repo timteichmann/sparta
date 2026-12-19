@@ -58,6 +58,7 @@ available in SPARTA:
 * :doc:`dt/grid <compute_dt_grid>` - optimal timestep per grid cell
 * :doc:`eflux/grid <compute_eflux_grid>` - energy flux density per grid cell
 * :doc:`fft/grid <compute_fft_grid>` - FFTs across grid cells
+* :doc:`fp/grid <compute_fp_grid>` - Fokker-Planck or DSMC mode of each grid cell for collide fp
 * :doc:`gas/collision/grid <compute_gas_collision_grid>` - gas particle collisions per grid cell
 * :doc:`gas/collision/tally <compute_gas_collision_tally>` - tallies for gas particle collisions
 * :doc:`gas/reaction/grid <compute_gas_reaction_grid>` - gas particle reactions per grid cell

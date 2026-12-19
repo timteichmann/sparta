@@ -459,6 +459,7 @@ it gives quick access to documentation for all SPARTA commands.
    compute_dt_grid
    compute_eflux_grid
    compute_fft_grid
+   compute_fp_grid
    compute_gas_collision_grid
    compute_gas_collision_tally
    compute_gas_reaction_grid
