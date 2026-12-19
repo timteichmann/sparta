@@ -75,6 +75,8 @@ class Collide : protected Pointers {
   int subcellflag;    // 1 if transient subcell method is enabled
   int cellsetup_flag; // 1 if cell_setup() is called for each cell
                       //   before its collisions
+  int *cellskip;      // if set, cells with nonzero values are skipped
+                      //   by the binary collision loops
 
   // transient subcell method data structs, used per grid cell
   // per-particle vectors are indexed same as plist

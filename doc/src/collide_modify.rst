@@ -312,7 +312,8 @@ supported by the KOKKOS package.
 
 The option defaults are vremax = (0,yes), remain = yes, scheme = ntc,
 ambipolar no, nearcp no, subcell no, rotate smooth, vibrate = no,
-relax/select = multiple, and relax/correct = no.
+relax/select = multiple, and relax/correct = no.  The :doc:`collide fp
+<collide>` style sets relax/select = single and relax/correct = yes.
 
 
 ----------

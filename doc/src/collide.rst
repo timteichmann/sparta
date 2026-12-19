@@ -10,7 +10,7 @@ collide command
 
    collide style args keyword value ...
 
-* style = *none* or *vss*
+* style = *none* or *vss* or *fp*
 * args = arguments for that style
   
   .. parsed-literal::
@@ -22,13 +22,24 @@ collide command
        vss/kk args = mix-ID file
          mix-ID = ID of mixture to use for group definitions
          file = filename that lists species with their VSS model parameters
+       fp args = mix-ID file
+         mix-ID = ID of mixture to use for group definitions
+         file = filename that lists species with their VSS model parameters
 
 * zero or more keyword/value pairs may be appended
-* keyword = *relax*
+* keyword = *relax* or (for style *fp* only) *scheme* or *hybrid* or *nmin* or *interp*
+* for style *fp*, the *relax* keyword must come before the other keywords
   
   .. parsed-literal::
   
        relax value = constant or variable
+       scheme value = usp or first
+       hybrid values = no or ktau klambda
+         no = use the Fokker-Planck model in all cells
+         ktau = cells with dt/tau_c > ktau use the Fokker-Planck model
+         klambda = cells with dx/lambda > klambda use the Fokker-Planck model
+       nmin value = N = cells with fewer than N particles use DSMC
+       interp value = no or random
 
 
 
@@ -40,6 +51,8 @@ collide command
    collide none
    collide vss all ../data/air.vss
    collide vss species all.vss relax variable
+   collide fp air n2.vss
+   collide fp air n2.vss hybrid 0.5 3.0 interp random
 
 **Description:**
 
@@ -221,6 +234,109 @@ follows:
 ----------
 
 
+The *fp* style replaces binary collisions by a Fokker-Planck model of
+the collision operator in some or all grid cells.  It is meant for
+flows at high density, where the cost of DSMC grows with the
+collision rate: the cost of the Fokker-Planck update is proportional
+to the number of particles and does not depend on the timestep, so
+that it can be much cheaper than DSMC when the timestep exceeds the
+mean collision time.
+
+The model is the Fokker-Planck-Master (FPM) model of `(Kim24a)
+<#Kim24a>`_.  Within a timestep each particle velocity follows an
+Ornstein-Uhlenbeck process towards the mean velocity of its cell,
+with an anisotropic (ellipsoidal statistical) diffusion that gives the
+Prandtl number of the Eucken formula.  The continuous rotational
+energy of each particle follows a Fokker-Planck process with the same
+relaxation time, and its discrete vibrational level follows a master
+equation of a harmonic oscillator with transitions to adjacent levels.
+Rotational and vibrational energy relax at the Landau-Teller rates
+with relaxation times Zrot and Zvib times the mean collision time,
+where Zrot = 1/rotrel and Zvib = 1/vibrel are read from the
+:doc:`species <species>` file.  The viscosity and the mean collision
+time are those of the VSS parameters in the *file* argument.  After
+the update, the particles of each cell are corrected so that the cell
+momentum and total energy are conserved exactly and the rotational and
+vibrational energies take their expected values `(Kim24a) <#Kim24a>`_.
+
+The *scheme* keyword selects the time integration.  For *usp*, which
+is the default, the unified stochastic particle scheme of `(Kim25b)
+<#Kim25b>`_ is used, which is second-order accurate in time, so that
+the viscosity, heat conductivity and relaxation rates do not depend on
+the timestep, and the vibrational levels are advanced by tau-leaping.
+For timesteps at which the tau-leaping de-excitation probability would
+exceed 1, the vibrational levels follow the exact solution of the
+master equation over the same relaxation instead, or are sampled from
+its equilibrium for a fully relaxed step.
+For *first*, the first-order scheme of `(Kim24a) <#Kim24a>`_ is used,
+which integrates the model exactly with the cell values frozen over the
+timestep and advances the vibrational levels by the Gillespie
+algorithm, or samples them from their equilibrium distribution if the
+deviation of the mean vibrational energy from its equilibrium value
+decays by more than a factor 1e-12 over the timestep.  It is accurate
+only for timesteps well below the mean collision time.
+
+The *hybrid* keyword selects which cells use the Fokker-Planck model
+`(Kim24b) <#Kim24b>`_.  For *no*, which is the default, every cell with
+at least *nmin* particles does.  Otherwise, a cell uses the
+Fokker-Planck model if dt/tau_c > *ktau* or dx/lambda > *klambda*, and
+binary DSMC collisions of the *vss* style otherwise.  Here dt is the
+timestep, dx the largest edge of the cell (so a quasi-1d grid should
+have cells as wide as they are long), tau_c the mean collision
+time and lambda = tau_c (8 k T / pi m)\^(1/2) the mean free path,
+both evaluated from the particles in the cell on every timestep.  The
+first condition assigns the Fokker-Planck model to the cells where it
+is cheaper than DSMC; the second to the cells that are too large for
+DSMC.  `(Kim24b) <#Kim24b>`_ use *ktau* = *klambda* = 0.5, or *ktau* =
+0.5 and *klambda* = 3.  The particles carry the same state in both
+kinds of cells, so they need no conversion when the model of a cell
+changes.
+
+The *nmin* keyword sets the smallest number of particles in a cell for
+the Fokker-Planck model, which needs the moments of the particle
+velocities in the cell.  Cells with fewer particles use DSMC.  The
+default is 3.  The cell temperature is the mean square thermal
+velocity of its particles, which underestimates the gas temperature by
+a factor (N-1)/N in a cell with N particles, so the Fokker-Planck
+model is accurate only with several tens of particles per cell.
+
+The *interp* keyword sets how the cell values are interpolated to the
+particle positions.  For *no*, which is the default, each particle uses
+the values of its own cell, so the update is first-order accurate in
+space.  For *random*, the random interpolation of `(Kim24b) <#Kim24b>`_
+is used: each particle uses the values of the cell that contains the
+point displaced from its position by dx (U - 1/2) in each dimension,
+with U a uniform random number and dx the size of its cell.  This
+realizes a linear interpolation of the cell values on average.  A
+displacement across a non-periodic box boundary is not made in that
+dimension.  If the point lies in a cell cut by surfaces or a split
+cell, or in a cell with fewer than *nmin* particles, the particle
+uses the values of its own cell.  Particles in cells cut by surfaces
+always use the values of their own cell.  Values of cells owned by
+other processors are communicated on every timestep, for the ghost
+cells that touch the cells a processor owns.
+
+In DSMC cells, internal energy relaxation follows the Landau-Teller
+rates of the same collision numbers, since the *fp* style sets
+:doc:`collide\_modify <collide_modify>` *relax/select single* and
+*relax/correct yes* by default, as is done in the DSMC of `(Kim24a)
+<#Kim24a>`_.  With these settings, the corrected relaxation
+probabilities of the internal modes of the two particles of a
+collision pair must sum to less than 1, which for a diatomic species
+with omega = 0.74 requires 1/Zrot + 1/Zvib < 0.32.  The
+:doc:`collide\_modify <collide_modify>` command can set them back.
+
+The *fp* style requires *relax constant*, a collision mixture with a
+single species, and vibrational energy that is discrete or not tracked
+(:doc:`collide\_modify <collide_modify>` *vibrate discrete* or *no*);
+species with vibrational energy must have a single vibrational mode.
+Gas-phase chemistry, if defined by the :doc:`react <react>` command,
+only occurs in DSMC cells.
+
+
+----------
+
+
 Styles with a *kk* suffix are functionally the same as the
 corresponding style without the suffix.  They have been optimized to
 run faster, depending on your available hardware, as discussed in the
@@ -243,7 +359,10 @@ effectively.
 ----------
 
 
-**Restrictions:** none
+**Restrictions:**
+
+The *fp* style is not supported by the KOKKOS package and does not
+support the ambipolar approximation.
 
 **Related commands:**
 
@@ -253,7 +372,9 @@ effectively.
 **Default:**
 
 Style = none is the default (no collisions).  If the vss style is
-specified, then relax = constant is the default.
+specified, then relax = constant is the default.  For the fp style,
+the defaults are relax = constant, scheme = usp, hybrid = no, nmin = 3,
+and interp = no.
 
 
 ----------
@@ -293,6 +414,45 @@ Simulation of Gas Flows, Clarendon Press, Oxford (1994).
 "Molecular gas dynamics observations of Chapman-Enskog behavior and
 departures therefrom in nonequilibrium gases," Phys Rev E, 69, 042201
 (2004).
+
+
+.. _Kim24a:
+
+.. raw:: html
+
+   <span id="Kim24a"></span>
+
+
+
+**(Kim24a)** S. Kim, E. Jun, "A stochastic Fokker-Planck-Master model
+for diatomic rarefied gas flows," Journal of Computational Physics,
+506, 112940 (2024),
+https://doi.org/10.1016/j.jcp.2024.112940.
+
+.. _Kim24b:
+
+.. raw:: html
+
+   <span id="Kim24b"></span>
+
+
+
+**(Kim24b)** S. Kim, E. Jun, "An evaluation of the hybrid
+Fokker-Planck-DSMC approach for high-speed rarefied gas flows,"
+Computers and Fluids, 285, 106456 (2024),
+https://doi.org/10.1016/j.compfluid.2024.106456.
+
+.. _Kim25b:
+
+.. raw:: html
+
+   <span id="Kim25b"></span>
+
+
+
+**(Kim25b)** J. Kim, E. Jun, "Improving spatio-temporal accuracy of
+the stochastic particle Fokker-Planck model," arXiv:2506.23142 (2025),
+https://doi.org/10.48550/arXiv.2506.23142.
 
 
 .. _sws: https://sparta.github.io

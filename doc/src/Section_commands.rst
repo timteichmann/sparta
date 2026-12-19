@@ -460,9 +460,9 @@ Some of the styles have accelerated versions, which can be used if
 SPARTA is built with the :doc:`appropriate accelerated package <Section_accelerate>`.  This is indicated by additional
 letters in parenthesis: k = KOKKOS.
 
-+--------------------------+
-| :doc:`vss (k) <collide>` |
-+--------------------------+
++---------------------+--------------------------+
+| :doc:`fp <collide>` | :doc:`vss (k) <collide>` |
++---------------------+--------------------------+
 
 
 ----------

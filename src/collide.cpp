@@ -104,6 +104,7 @@ Collide::Collide(SPARTA *sparta, int, char **arg) : Pointers(sparta)
   relax_single = 0;
   relax_correct = 0;
   cellsetup_flag = 0;
+  cellskip = NULL;
 
   recomb_ijflag = NULL;
 
@@ -525,6 +526,7 @@ template < int NEARCP, int GASTALLY > void Collide::collisions_one()
   int *next = particle->next;
 
   for (int icell = 0; icell < nglocal; icell++) {
+    if (cellskip && cellskip[icell]) continue;
     np = cinfo[icell].count;
     if (np <= 1) continue;
 
@@ -695,6 +697,7 @@ template < int DIM, int GASTALLY > void Collide::collisions_one_subcell()
   int *next = particle->next;
 
   for (int icell = 0; icell < nglocal; icell++) {
+    if (cellskip && cellskip[icell]) continue;
     np = cinfo[icell].count;
     if (np <= 1) continue;
 
@@ -1221,6 +1224,7 @@ template < int NEARCP, int GASTALLY > void Collide::collisions_group()
   int *species2group = mixture->species2group;
 
   for (int icell = 0; icell < nglocal; icell++) {
+    if (cellskip && cellskip[icell]) continue;
     np = cinfo[icell].count;
     if (np <= 1) continue;
 
@@ -1525,6 +1529,7 @@ template < int GASTALLY > void Collide::collisions_one_ambipolar()
   int nbytes = sizeof(Particle::OnePart);
 
   for (int icell = 0; icell < nglocal; icell++) {
+    if (cellskip && cellskip[icell]) continue;
     np = cinfo[icell].count;
     if (np <= 1) continue;
 
@@ -1841,6 +1846,7 @@ template < int GASTALLY > void Collide::collisions_group_ambipolar()
   int egroup = species2group[ambispecies];
 
   for (int icell = 0; icell < nglocal; icell++) {
+    if (cellskip && cellskip[icell]) continue;
     np = cinfo[icell].count;
     if (np <= 1) continue;
 
