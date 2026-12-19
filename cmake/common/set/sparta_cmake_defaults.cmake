@@ -58,7 +58,8 @@ if(SPARTA_ENABLE_TESTING)
       "optmove"
       "torque"
       "forcing"
-      "vtk")
+      "vtk"
+      "fp")
   # suites whose inputs need an optional package (fft, python) are
   # added in common/process/sparta_build_options.cmake when it is enabled
 
