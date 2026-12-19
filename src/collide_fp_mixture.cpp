@@ -1,0 +1,958 @@
+/* ----------------------------------------------------------------------
+   SPARTA - Stochastic PArallel Rarefied-gas Time-accurate Analyzer
+   http://sparta.github.io
+   Steve Plimpton, sjplimp@gmail.com, Michael Gallis, magalli@sandia.gov
+   Sandia National Laboratories
+
+   Copyright (2014) Sandia Corporation.  Under the terms of Contract
+   DE-AC04-94AL85000 with Sandia Corporation, the U.S. Government retains
+   certain rights in this software.  This software is distributed under
+   the GNU General Public License.
+
+   See the README file in the top-level SPARTA directory.
+------------------------------------------------------------------------- */
+
+/* ----------------------------------------------------------------------
+   ESFPM and ESFPM+ mixture models of collide fp, used when the
+   collision mixture has several species
+
+   Kim and Jun (2025a), doi:10.1063/5.0258301:
+     S. Kim, E. Jun, Phys. Fluids 37, 036111 (2025)
+   equation numbers in this file refer to Kim and Jun (2025a)
+
+   notation of Kim and Jun (2025a) Eqs. (1)-(22): v = mass-averaged mixture
+     velocity, C^ = c - v, u^ = <C^> diffusion velocity of a species,
+     <phi f> = rho * (particle mean of phi) for a species
+------------------------------------------------------------------------- */
+
+#include "math.h"
+#include "string.h"
+#include "collide_fp.h"
+#include "grid.h"
+#include "domain.h"
+#include "update.h"
+#include "particle.h"
+#include "mixture.h"
+#include "random_knuth.h"
+#include "math_const.h"
+#include "memory.h"
+#include "error.h"
+
+using namespace SPARTA_NS;
+using namespace MathConst;
+
+enum{NONE,DISCRETE,SMOOTH};            // several files
+enum{ESFPM,ESFPMPLUS};                 // same as collide_fp.cpp
+
+#define SMALL 1.0e-12
+#define BIG 1.0e300
+#define NLMIN 10     // fewest particles of a species for ESFPM+ drift
+#define NLMAX 0.2    // largest relative velocity change by the drift
+
+// symmetric 3x3 storage: xx,yy,zz,xy,xz,yz
+
+static const int SYM[3][3] = {{0,3,4},{3,1,5},{4,5,2}};
+
+/* ----------------------------------------------------------------------
+   moments of all species in cell Icell, relative to the mixture velocity
+   fills msp[] and vmix
+   crit[0] = 1/tau_c, crit[1] = 1/lambda of the mixture, for the
+     switching criterion
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_moments(int icell, int np, double *crit)
+{
+  Particle::OnePart *particles = particle->particles;
+  Particle::Species *species = particle->species;
+  int *next = particle->next;
+  int *s2s = mixture->species2species;
+  double boltz = update->boltz;
+
+  grow_fp_perparticle(np);
+
+  // particles of the cell sorted by mixture species
+
+  for (int a = 0; a < nmix; a++) msp[a].np = 0;
+  for (int ip = grid->cinfo[icell].first; ip >= 0; ip = next[ip])
+    msp[s2s[particles[ip].ispecies]].np++;
+  int offset = 0;
+  for (int a = 0; a < nmix; a++) {
+    msp[a].first = offset;
+    offset += msp[a].np;
+    msp[a].np = 0;
+  }
+  for (int ip = grid->cinfo[icell].first; ip >= 0; ip = next[ip]) {
+    MixSpecies &s = msp[s2s[particles[ip].ispecies]];
+    fplist[s.first + s.np++] = ip;
+  }
+
+  double volume = grid->cinfo[icell].volume / grid->cinfo[icell].weight;
+  if (volume == 0.0) error->one(FLERR,"Collision cell volume is zero");
+  double fnum_vol = update->fnum / volume;
+
+  // mixture velocity, Kim and Jun (2025a) Eq. (9)
+
+  double mv[3] = {0.0,0.0,0.0}, mtot = 0.0;
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    int isp = mixture->species[a];
+    s.isp = isp;
+    s.mass = species[isp].mass;
+    s.rgas = boltz/s.mass;
+    s.ndens = s.np*fnum_vol;
+    s.rho = s.ndens*s.mass;
+    s.xirot = (rotstyle == NONE) ? 0 : species[isp].rotdof;
+    s.vibflag = (vibstyle == DISCRETE && species[isp].vibdof == 2);
+    s.thetav = s.vibflag ? species[isp].vibtemp[0] : 0.0;
+    for (int i = 0; i < s.np; i++) {
+      double *v = particles[fplist[s.first+i]].v;
+      mv[0] += s.mass*v[0];
+      mv[1] += s.mass*v[1];
+      mv[2] += s.mass*v[2];
+    }
+    mtot += s.np*s.mass;
+  }
+  vmix[0] = mv[0]/mtot;
+  vmix[1] = mv[1]/mtot;
+  vmix[2] = mv[2]/mtot;
+
+  // particle means of C^ products up to 4th order, per species
+  // r3 is accumulated for i <= j <= k, r4[ij] = <C^2 C^_i C^_j>
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    double s1[3] = {0.0,0.0,0.0}, s2[6] = {0.0,0.0,0.0,0.0,0.0,0.0};
+    double s3[10], s4[6] = {0.0,0.0,0.0,0.0,0.0,0.0};
+    for (int m = 0; m < 10; m++) s3[m] = 0.0;
+    double serot = 0.0, slev = 0.0;
+    double kthetav = boltz*s.thetav;
+
+    for (int i = 0; i < s.np; i++) {
+      Particle::OnePart *p = &particles[fplist[s.first+i]];
+      double cx = p->v[0]-vmix[0], cy = p->v[1]-vmix[1], cz = p->v[2]-vmix[2];
+      double c2 = cx*cx + cy*cy + cz*cz;
+      s1[0] += cx; s1[1] += cy; s1[2] += cz;
+      double xx = cx*cx, yy = cy*cy, zz = cz*cz;
+      double xy = cx*cy, xz = cx*cz, yz = cy*cz;
+      s2[0] += xx; s2[1] += yy; s2[2] += zz;
+      s2[3] += xy; s2[4] += xz; s2[5] += yz;
+      s3[0] += xx*cx; s3[1] += xx*cy; s3[2] += xx*cz;
+      s3[3] += yy*cx; s3[4] += xy*cz; s3[5] += zz*cx;
+      s3[6] += yy*cy; s3[7] += yy*cz; s3[8] += zz*cy; s3[9] += zz*cz;
+      s4[0] += c2*xx; s4[1] += c2*yy; s4[2] += c2*zz;
+      s4[3] += c2*xy; s4[4] += c2*xz; s4[5] += c2*yz;
+      serot += p->erot;
+      if (s.vibflag) slev += floor(p->evib/kthetav + 0.5);
+    }
+
+    double invn = (s.np > 0) ? 1.0/s.np : 0.0;
+    for (int k = 0; k < 3; k++) s.r1[k] = s1[k]*invn;
+    for (int k = 0; k < 6; k++) {
+      s.r2[k] = s2[k]*invn;
+      s.r4[k] = s4[k]*invn;
+    }
+
+    // full <C^_i C^_j C^_k> from the 10 independent sums
+    // order of s3: xxx,xxy,xxz,xyy,xyz,xzz,yyy,yyz,yzz,zzz
+
+    static const int I3[3][3][3] = {
+      {{0,1,2},{1,3,4},{2,4,5}},
+      {{1,3,4},{3,6,7},{4,7,8}},
+      {{2,4,5},{4,7,8},{5,8,9}}};
+    for (int i = 0; i < 3; i++)
+      for (int j = 0; j < 3; j++)
+        for (int k = 0; k < 3; k++)
+          s.r3[i][j][k] = s3[I3[i][j][k]]*invn;
+
+    s.erot = serot*invn;
+    s.lev = slev*invn;
+
+    // hat quantities, Kim and Jun (2025a) Eqs. (10)-(13), (52), (55)
+    // theta^ = R T^_tr = <C^ C^>/3
+
+    double c2avg = s.r2[0] + s.r2[1] + s.r2[2];
+    s.c2avg = c2avg;
+    s.theta = c2avg/3.0;
+    s.that = s.theta/s.rgas;
+    double u2 = s.r1[0]*s.r1[0] + s.r1[1]*s.r1[1] + s.r1[2]*s.r1[2];
+    s.ttr = MAX(c2avg-u2,0.0)/(3.0*s.rgas);
+    for (int k = 0; k < 6; k++) s.sig[k] = s.rho*s.r2[k];
+    for (int k = 0; k < 3; k++) s.sig[k] -= s.rho*s.theta;
+    for (int i = 0; i < 3; i++) {
+      double q = 0.5*s.rho*(s.r3[i][0][0] + s.r3[i][1][1] + s.r3[i][2][2]);
+      s.hred[i] = q - 2.5*s.rho*s.theta*s.r1[i];
+    }
+  }
+
+  // mixture translational temperature, Kim and Jun (2025a) Eq. (21)
+
+  double ntot = 0.0;
+  tmix = 0.0;
+  for (int a = 0; a < nmix; a++) {
+    ntot += msp[a].ndens;
+    tmix += msp[a].ndens*msp[a].that;
+  }
+  tmix /= ntot;
+  double tsafe = MAX(tmix,SMALL);
+
+  // mean collision time of each species, Kim and Jun (2025a) Eq. (121)
+  // mean free path lambda_a = cbar_a tau_c,a, which equals Kim and Jun (2025a)
+  //   Eq. (127) at T_ref and has the temperature dependence of the VSS model,
+  //   as in the single-species criterion of Kim and Jun (2024b) Eq. (28)
+  // mixture values for the criterion: mean collision rate
+  //   sum_a zeta_a / tau_c,a and lambda of Kim and Jun (2025a) Eq. (126)
+
+  double rate = 0.0, lambda = 0.0;
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    double sum = 0.0;
+    for (int b = 0; b < nmix; b++) {
+      if (msp[b].np == 0) continue;
+      Params &pp = params[s.isp][msp[b].isp];
+      double mr = s.mass*msp[b].mass/(s.mass+msp[b].mass);
+      sum += 2.0*pp.diam*pp.diam*msp[b].ndens *
+        sqrt(2.0*MY_PI*boltz*pp.tref/mr) * pow(tsafe/pp.tref,1.0-pp.omega);
+    }
+    s.tauc = (sum > 0.0) ? 1.0/sum : 0.0;
+    if (s.np == 0) continue;
+    double zeta = s.ndens/ntot;
+    rate += zeta*sum;
+    lambda += zeta*sqrt(8.0*boltz*tsafe/(MY_PI*s.mass))*s.tauc;
+  }
+
+  crit[0] = rate;
+  crit[1] = (lambda > 0.0) ? 1.0/lambda : 0.0;
+}
+
+/* ----------------------------------------------------------------------
+   ESFPM or ESFPM+ update of all particles in cell Icell,
+     with the moments of mix_moments()
+   coefficients Kim and Jun (2025a) Sec. IV, time integration
+     Kim and Jun (2025a) Sec. V.A, conservative correction Kim and Jun (2025a)
+     Sec. V.B
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_update(int icell, int np)
+{
+  Particle::OnePart *particles = particle->particles;
+  Particle::Species *species = particle->species;
+  double boltz = update->boltz;
+  double dt = update->dt;
+
+  int nspresent = 0;
+  for (int a = 0; a < nmix; a++)
+    if (msp[a].np) nspresent++;
+
+  // collision frequencies nu(ab) = p^(ab) / mu^(ab), Kim and Jun (2025a)
+  //   Eqs. (56)-(59)
+  // reference viscosity mu_ref(ab):
+  //   the VSS factor 1/alpha is included, so that the single-species
+  //     limit is the VSS viscosity used by the single-species model,
+  //     Kim and Jun (2024a) Eq. (98); Kim and Jun (2025a) Eq. (59) omits
+  //     it, which equals it for VHS
+  //   the mass ratio enters as m~^3, not m~ as printed in
+  //   Kim and Jun (2025a) Eq. (59):
+  //     only then is rho_a nu(ab) / mu_f(ab) symmetric in a and b, so
+  //     that Kim and Jun (2025a) Eq. (47) conserves momentum and
+  //     Kim and Jun (2025a) Eq. (48) energy; rho_a nu(ab) / mu_f(ab) then
+  //     scales with n_a n_b sqrt(m_r) like the momentum transfer of
+  //     binary collisions; both forms agree for equal masses
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &sa = msp[a];
+    for (int b = 0; b < nmix; b++) {
+      MixSpecies &sb = msp[b];
+      nupair[a][b] = 0.0;
+      if (sa.np == 0 || sb.np == 0) continue;
+      Params &pp = params[sa.isp][sb.isp];
+      double mt = sb.mass/sa.mass;
+      double muf_ab = sb.mass/(sa.mass+sb.mass);
+      double muf_ba = sa.mass/(sa.mass+sb.mass);
+      double muref = 5.0*(pp.alpha+1.0)*(pp.alpha+2.0) /
+        (4.0*pp.alpha*(5.0-2.0*pp.omega)*(7.0-2.0*pp.omega)) *
+        sqrt(sa.mass*boltz*pp.tref/MY_PI * pow(1.0+mt,5.0)/(32.0*mt*mt*mt)) /
+        (pp.diam*pp.diam);
+      double teff = MAX(muf_ab*sa.that + muf_ba*sb.that,SMALL);
+      double mu = muref*pow(teff/pp.tref,pp.omega);
+      double p = sb.ndens*boltz*MAX(mt*sa.that + sb.that,SMALL)/2.0;
+      nupair[a][b] = p/mu;
+    }
+  }
+
+  // Boltzmann production terms and model coefficients per species
+
+  double tsafe = MAX(tmix,SMALL);
+  double qint = 0.0;
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    if (s.np == 0) continue;
+
+    // internal energy relaxation, Landau-Teller form, Kim and Jun (2025a)
+    //   Eqs. (40)-(41) with tau_rot = Z_rot tau_c, tau_vib = Z_vib tau_c,
+    //   Kim and Jun (2025a) Eq. (42), per unit volume
+    // xi_vib for the Prandtl number of Kim and Jun (2025a) Eq. (120) at T^_tr,
+    //   as in the single-species model
+
+    s.taurot = s.xirot ? s.tauc/species[s.isp].rotrel : 0.0;
+    s.tauvib = s.vibflag ? s.tauc/species[s.isp].vibrel[0] : 0.0;
+    s.erot_eq = 0.5*s.xirot*boltz*tsafe;
+    s.lev_eq = s.vibflag ? evib_level(tsafe,s.thetav) : 0.0;
+    s.prot = s.xirot ? s.ndens*(s.erot_eq - s.erot)/s.taurot : 0.0;
+    s.pvib = s.vibflag ?
+      s.ndens*boltz*s.thetav*(s.lev_eq - s.lev)/s.tauvib : 0.0;
+    qint -= s.prot + s.pvib;
+
+    double xivib = 0.0;
+    if (s.vibflag) {
+      double x = s.thetav/tsafe;
+      xivib = (x < 700.0) ? 2.0*x/expm1(x) : 0.0;
+    }
+    double prandtl = 2.0*(5.0+s.xirot+xivib) / (15.0+2.0*(s.xirot+xivib));
+    s.prandtl = prandtl;
+    s.beta0 = 1.0 - 1.5/prandtl;
+    s.sumnu = 0.0;
+    for (int b = 0; b < nmix; b++) s.sumnu += nupair[a][b];
+    s.tau0 = 2.0*(1.0-s.beta0)/s.sumnu;
+  }
+
+  // Q, Kim and Jun (2025a) Eq. (43): internal energy released, shared equally
+  //   by the species present in the cell
+
+  qint /= nspresent;
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    for (int b = 0; b < nmix; b++) fric[a][b] = texch[a][b] = 0.0;
+    s.kheat[0] = s.kheat[1] = s.kheat[2] = 0.0;
+    s.tdiff = 0.0;
+    if (s.np == 0) continue;
+
+    // momentum, Kim and Jun (2025a) Eq. (47), split into the friction
+    //   coefficients fric(ab) of (u^_a - u^_b) and the heat flux part kheat
+    // translational energy, Kim and Jun (2025a) Eq. (48) without 2Q: exchange
+    //   coefficients texch and diffusion part tdiff, integrated below
+    // shear stress, Kim and Jun (2025a) Eq. (49): psig
+    // heat flux, Kim and Jun (2025a) Eq. (50): pheat
+
+    double kheat[3] = {0.0,0.0,0.0};
+    double psig[6] = {0.0,0.0,0.0,0.0,0.0,0.0};
+    double pheat[3] = {0.0,0.0,0.0};
+    double smix[6] = {0.0,0.0,0.0,0.0,0.0,0.0};
+
+    for (int b = 0; b < nmix; b++) {
+      MixSpecies &t = msp[b];
+      double nu = nupair[a][b];
+      if (nu == 0.0) continue;
+      Params &pp = params[s.isp][t.isp];
+      double om = pp.omega;
+      double g = tgamma(3.5-om)/tgamma(4.5-om);
+      double muf = t.mass/(s.mass+t.mass);
+      double mufba = s.mass/(s.mass+t.mass);
+      double h1 = 3.0*g;
+      double h2 = 6.0 - 15.0*g;
+      double h3 = 7.5*g - 1.5;
+      double h4 = -(10.0*mufba*(7.5*g-3.0) +
+                    4.0*muf*(11.5 - 22.5*g - 3.0*(4.5-om))) /
+        (5.0+27.0*muf);
+      double h5 = (15.0*mufba*g + 6.0*muf)/(5.0+muf);
+      double thab = 0.5*(s.theta + t.theta);
+      double dth = (thab > 0.0) ?
+        (mufba*s.theta - muf*t.theta)/thab : 0.0;
+      double mr1 = s.mass/t.mass - 1.0;
+      double rr = s.rho/t.rho;
+      double uu = s.r1[0]*t.r1[0] + s.r1[1]*t.r1[1] + s.r1[2]*t.r1[2];
+
+      fric[a][b] = nu*5.0/(12.0*muf)*h1;
+      if (thab > 0.0)
+        for (int i = 0; i < 3; i++)
+          kheat[i] -= nu*h2/(24.0*muf*thab) *
+            (s.hred[i]/s.rho - t.hred[i]/t.rho);
+
+      texch[a][b] = 2.5*nu*h1*t.rgas/(3.0*s.rgas);
+      s.tdiff += 5.0/6.0*nu*h1*mr1*uu/(3.0*s.rgas);
+
+      for (int k = 0; k < 6; k++) {
+        double sm = 5.0/6.0*h1*mr1*s.sig[k] +
+          h3/3.0*(s.sig[k] - rr*t.sig[k]) +
+          dth/(12.0*muf)*(s.sig[k] + rr*t.sig[k]);
+        smix[k] += nu*sm;
+        psig[k] -= nu*(s.sig[k] + sm);
+      }
+
+      for (int i = 0; i < 3; i++)
+        pheat[i] -= nu *
+          (2.0*s.prandtl*s.hred[i] + 2.5*h1*mr1*s.hred[i] +
+           (5.0+27.0*muf)/12.0*h4*(s.hred[i] - rr*t.hred[i]) +
+           (25.0+5.0*muf)/6.0*h5*s.rho*thab*(s.r1[i]-t.r1[i]) +
+           dth/(8.0*muf)*((9.0 - 8.0*muf - 0.5*dth)*s.hred[i] -
+                          (5.0 - 24.0*muf - 1.5*dth)/3.0*rr*t.hred[i]) +
+           10.0*dth/(8.0*muf)*
+           ((5.0 - 4.0*muf + 0.5*dth)*s.rho*thab*s.r1[i] -
+            (5.0 - 12.0*muf + 1.5*dth)/3.0*s.rho*thab*t.r1[i]));
+    }
+
+    for (int i = 0; i < 3; i++) s.kheat[i] = kheat[i];
+    for (int k = 0; k < 6; k++) {
+      s.psig[k] = psig[k];
+      s.smix[k] = smix[k];
+    }
+    for (int i = 0; i < 3; i++) s.pheat[i] = pheat[i];
+  }
+
+  // diffusion velocities after the step, Kim and Jun (2025a) Eq. (109), with
+  //   the friction term of Kim and Jun (2025a) Eq. (47) taken at the new time:
+  //   u^_a(n+1) = u^_a + dt [kheat_a - sum_b fric(ab) (u^_a - u^_b)(n+1)]
+  // the explicit form of Kim and Jun (2025a) Eq. (109) oscillates once dt
+  //   exceeds about 2/fric, a few mean collision times; the implicit one
+  //   decays monotonically for any dt, agrees with it to first order
+  //   in dt, and conserves momentum since rho_a fric(ab) is symmetric
+  // K = (u^(n+1) - u^)/dt replaces P(C^_i)/rho of Kim and Jun (2025a) Eq. (70)
+  //   in the coefficients below, so that they match the actual change
+
+  for (int a = 0; a < nmix; a++) {
+    for (int b = 0; b < nmix; b++) {
+      double v = 0.0;
+      if (a == b) {
+        v = 1.0;
+        for (int c = 0; c < nmix; c++)
+          if (c != a) v += dt*fric[a][c];
+      } else v = -dt*fric[a][b];
+      fricmat[a*nmix+b] = v;
+    }
+  }
+  for (int i = 0; i < 3; i++) {
+    for (int a = 0; a < nmix; a++)
+      fricrhs[a] = msp[a].r1[i] + dt*msp[a].kheat[i];
+    for (int k = 0; k < nmix*nmix; k++) fricwork[k] = fricmat[k];
+    if (!solve_linear(nmix,fricwork,fricrhs,fricsol))
+      for (int a = 0; a < nmix; a++) fricsol[a] = msp[a].r1[i];
+    for (int a = 0; a < nmix; a++) {
+      msp[a].unew[i] = fricsol[a];
+      msp[a].kvel[i] = (fricsol[a] - msp[a].r1[i])/dt;
+    }
+  }
+
+  // species temperatures after the exchange, with the exchange of
+  //   Kim and Jun (2025a) Eq. (48) between species taken at the new time:
+  //   T^_a(n+1) = T^_a + dte_a [tdiff_a - sum_b texch(ab) (T^_a - T^_b)(n+1)]
+  //   with dT^_a/dt = ptr_a / (3 rho_a R_a) of Kim and Jun (2025a) Eq. (48)
+  //   without 2Q
+  // dte = tau0/2 (1 - exp(-2 dt/tau0)) is the step of the exchange
+  //   that the relaxation toward T~_mix of Kim and Jun (2025a) Eq. (73) makes,
+  //   since T~_mix = tau0/2 dT^/dt; the explicit step overshoots once
+  //   dte exceeds about 1/texch, a few mean collision times
+  // ptrmix = 3 rho R (T^(n+1) - T^)/dte replaces the exchange part of
+  //   Kim and Jun (2025a) Eq. (48) in T~_mix and in ESFPM+, so that they match
+  //   the actual change; it agrees with Eq. (48) to first order in dt
+
+  for (int a = 0; a < nmix; a++) {
+    double dte = 0.0;
+    if (msp[a].np) dte = -0.5*msp[a].tau0*expm1(-2.0*dt/msp[a].tau0);
+    msp[a].dte = dte;
+    for (int b = 0; b < nmix; b++) {
+      double v = 0.0;
+      if (a == b) {
+        v = 1.0;
+        for (int c = 0; c < nmix; c++)
+          if (c != a) v += dte*texch[a][c];
+      } else v = -dte*texch[a][b];
+      fricwork[a*nmix+b] = v;
+    }
+    fricrhs[a] = msp[a].that + dte*msp[a].tdiff;
+  }
+  if (!solve_linear(nmix,fricwork,fricrhs,fricsol))
+    for (int a = 0; a < nmix; a++) fricsol[a] = msp[a].that;
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    if (s.np == 0) continue;
+    s.ptrmix = 3.0*s.rho*s.rgas*(fricsol[a] - s.that)/s.dte;
+    s.ptr = s.ptrmix + 2.0*qint;
+  }
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    if (s.np == 0) continue;
+
+    // relaxation temperature, Kim and Jun (2025a) Eqs. (71), (73), (74), with
+    //   the positivity fix of Kim and Jun (2025a) Sec. V.E: negative T~_mix or
+    //   T~_int are dropped if T~_tr < 0
+
+    double uk = s.r1[0]*s.kvel[0] + s.r1[1]*s.kvel[1] + s.r1[2]*s.kvel[2];
+    double tmixterm = -s.tau0/(3.0*s.rgas)*uk +
+      s.tau0/(6.0*s.rgas*s.rho)*s.ptrmix;
+    double tintterm = s.tau0*qint/(3.0*s.rho*s.rgas);
+    s.ttil = s.ttr + tmixterm + tintterm;
+    if (s.ttil < 0.0) {
+      if (tmixterm < 0.0) tmixterm = 0.0;
+      if (tintterm < 0.0) tintterm = 0.0;
+      s.ttil = s.ttr + tmixterm + tintterm;
+    }
+
+    // relaxation shear stress, Kim and Jun (2025a) Eqs. (72), (75)
+    // the K term of Kim and Jun (2025a) Eq. (75) is printed as K<i u^j> -
+    //   K<j u^i>; the consistency relation Kim and Jun (2025a) Eq. (91) for
+    //   the shear stress, with Kim and Jun (2025a) Eq. (85), requires K<i u^j>
+    //   + K<j u^i>, the traceless part of K_i u^_j + K_j u^_i, which is used
+    //   here
+
+    double u2 = s.r1[0]*s.r1[0] + s.r1[1]*s.r1[1] + s.r1[2]*s.r1[2];
+    double fac = -0.5*s.tau0/s.beta0;
+    for (int i = 0; i < 3; i++)
+      for (int j = i; j < 3; j++) {
+        int k = SYM[i][j];
+        double d = (i == j) ? 1.0 : 0.0;
+        double uu = s.r1[i]*s.r1[j] - d*u2/3.0;
+        double ku = s.kvel[i]*s.r1[j] + s.kvel[j]*s.r1[i] - d*2.0*uk/3.0;
+        s.sigt[k] = s.sig[k] - s.rho*uu/s.beta0 +
+          fac*(s.rho*ku + s.smix[k]);
+      }
+
+    // beta and tau, Kim and Jun (2025a) Eqs. (76)-(77)
+
+    double lmax = eigmax3(s.sigt)/s.rho;
+    double rt = s.rgas*s.ttil;
+    s.beta = s.beta0;
+    if (lmax > 0.0) s.beta = MAX(s.beta0,-rt/lmax);
+    s.tau = 2.0*(1.0-s.beta)/s.sumnu;
+
+    // tau D_ij = R T~ delta_ij + beta sigma~_ij / rho, Kim and Jun (2025a)
+    //   Eq. (66), and its Cholesky factor; isotropic if not positive definite
+
+    for (int k = 0; k < 6; k++) s.lam[k] = s.beta*s.sigt[k]/s.rho;
+    for (int k = 0; k < 3; k++) s.lam[k] += rt;
+    if (!cholesky3(s.lam,s.chol)) {
+      s.lam[0] = s.lam[1] = s.lam[2] = MAX(rt,0.0);
+      s.lam[3] = s.lam[4] = s.lam[5] = 0.0;
+      s.chol[0] = s.chol[2] = s.chol[5] = sqrt(MAX(rt,0.0));
+      s.chol[1] = s.chol[3] = s.chol[4] = 0.0;
+    }
+
+    // internal relaxation temperatures, Kim and Jun (2025a) Eqs. (80)-(82),
+    //   with the positivity fix of Kim and Jun (2025a) Eq. (123)
+    // expected means after the step, Kim and Jun (2025a) Eqs. (111)-(112),
+    //   (114)-(115); no exchange where the fix applies
+
+    double b2 = -expm1(-2.0*dt/s.tau);
+    s.ktrot = 0.0;
+    s.erotexp = s.erot;
+    if (s.xirot) {
+      double f = s.tau/(2.0*s.taurot);
+      double erel = s.erot + f*(s.erot_eq - s.erot);
+      if (erel < 0.0) {
+        erel = s.erot;
+        f = 0.0;
+      }
+      s.ktrot = 2.0*erel/s.xirot;
+      s.erotexp = s.erot + f*b2*(s.erot_eq - s.erot);
+    }
+    s.qvib = 0.0;
+    s.levexp = s.lev;
+    if (s.vibflag) {
+      double f = s.tau/(2.0*s.tauvib);
+      double lrel = s.lev + f*(s.lev_eq - s.lev);
+      if (lrel < 0.0) {
+        lrel = s.lev;
+        f = 0.0;
+      }
+      s.qvib = lrel/(1.0+lrel);
+      s.levexp = s.lev + f*b2*(s.lev_eq - s.lev);
+    }
+
+    // nonlinear drift coefficients of ESFPM+, Kim and Jun (2025a)
+    //   Eqs. (98)-(102)
+
+    s.nlflag = 0;
+    if (model == ESFPMPLUS && s.np >= NLMIN) mix_nonlinear(s);
+  }
+
+  // stochastic update of each particle, Kim and Jun (2025a) Sec. V.A
+
+  int **vibmode = NULL;
+  if (vibstyle == DISCRETE && index_vibmode >= 0)
+    vibmode = particle->eiarray[particle->ewhich[index_vibmode]];
+
+  double etrold = 0.0, erotold = 0.0, evibold = 0.0;
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    if (s.np == 0) continue;
+    double kthetav = boltz*s.thetav;
+    double ea = exp(-dt/s.tau);
+    double eb = sqrt(-expm1(-2.0*dt/s.tau));
+    double fn = -expm1(-dt/s.tau)*s.tau;
+
+    double *unew = s.unew;
+
+    for (int n = 0; n < s.np; n++) {
+      int m = s.first + n;
+      Particle::OnePart *p = &particles[fplist[m]];
+      double *v = p->v;
+      double ch[3] = {v[0]-vmix[0], v[1]-vmix[1], v[2]-vmix[2]};
+      etrold += 0.5*s.mass*(ch[0]*ch[0] + ch[1]*ch[1] + ch[2]*ch[2]);
+      erot_old[m] = p->erot;
+      evib_old[m] = p->evib;
+      lev_old[m] = s.vibflag ?
+        static_cast<int> (floor(p->evib/kthetav + 0.5)) : 0;
+      erotold += p->erot;
+      evibold += p->evib;
+
+      // velocity, Hepp's scheme, Kim and Jun (2025a) Eq. (108)
+      // nonlinear drift N_i of Kim and Jun (2025a) Eq. (99) at the old
+      //   velocity
+
+      double nl[3] = {0.0,0.0,0.0};
+      if (s.nlflag) {
+        double dc[3] = {ch[0]-s.r1[0], ch[1]-s.r1[1], ch[2]-s.r1[2]};
+        double ds = ch[0]*ch[0] + ch[1]*ch[1] + ch[2]*ch[2] - s.c2avg;
+        for (int i = 0; i < 3; i++)
+          nl[i] = s.chi[SYM[i][0]]*dc[0] + s.chi[SYM[i][1]]*dc[1] +
+            s.chi[SYM[i][2]]*dc[2] + s.gam[i]*ds;
+      }
+      double g0 = random->gaussian();
+      double g1 = random->gaussian();
+      double g2 = random->gaussian();
+      double *l = s.chol;
+      v[0] = vmix[0] + unew[0] + ea*(ch[0]-s.r1[0]) + fn*nl[0] +
+        eb*(l[0]*g0);
+      v[1] = vmix[1] + unew[1] + ea*(ch[1]-s.r1[1]) + fn*nl[1] +
+        eb*(l[1]*g0 + l[2]*g1);
+      v[2] = vmix[2] + unew[2] + ea*(ch[2]-s.r1[2]) + fn*nl[2] +
+        eb*(l[3]*g0 + l[4]*g1 + l[5]*g2);
+
+      // rotational energy, Milstein scheme, Kim and Jun (2025a) Eq. (110)
+
+      if (s.xirot) {
+        double ktr = MAX(s.ktrot,0.0);
+        double g = random->gaussian();
+        double r = sqrt(MAX(p->erot,0.0))*ea + sqrt(0.5*ktr)*eb*g;
+        p->erot = 0.5*(s.xirot-1)*ktr*eb*eb + r*r;
+      }
+
+      // vibrational level, Gillespie's direct method, Kim and Jun (2025a)
+      //   Sec. V.A with the rates of Kim and Jun (2025a) Eqs. (69), (82)
+
+      if (s.vibflag) {
+        int lev = vib_ssa(lev_old[m],s.qvib,s.tau,dt);
+        p->evib = lev*kthetav;
+        if (vibmode) vibmode[fplist[m]][0] = lev;
+      }
+    }
+  }
+
+  // conservative correction, Kim and Jun (2025a) Sec. V.B
+  // rotation: scale each species to its expected energy, Kim and Jun (2025a)
+  //   Eq. (116)
+  // vibration: add or remove quanta at random particles of each species
+  //   until its total level is the expected one, Kim and Jun (2025a)
+  //   Eqs. (117)-(118)
+
+  double erotnew = 0.0, evibnew = 0.0;
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    if (s.np == 0) continue;
+
+    if (s.xirot) {
+      double esum = 0.0;
+      for (int n = 0; n < s.np; n++)
+        esum += particles[fplist[s.first+n]].erot;
+      double target = s.np*s.erotexp;
+      if (esum > 0.0) {
+        double f = target/esum;
+        for (int n = 0; n < s.np; n++)
+          particles[fplist[s.first+n]].erot *= f;
+        erotnew += target;
+      } else erotnew += esum;
+    } else {
+      for (int n = 0; n < s.np; n++)
+        erotnew += particles[fplist[s.first+n]].erot;
+    }
+
+    if (s.vibflag) {
+      double kthetav = boltz*s.thetav;
+      int itotal = 0;
+      for (int n = 0; n < s.np; n++)
+        itotal += static_cast<int>
+          (floor(particles[fplist[s.first+n]].evib/kthetav + 0.5));
+      int itarget = static_cast<int> (s.np*s.levexp + random->uniform());
+      int idelta = itarget - itotal;
+      while (idelta != 0) {
+        if (idelta < 0 && itotal == 0) break;
+        int n = static_cast<int> (s.np*random->uniform());
+        if (n >= s.np) n = s.np-1;
+        Particle::OnePart *p = &particles[fplist[s.first+n]];
+        int lev = static_cast<int> (floor(p->evib/kthetav + 0.5));
+        if (idelta > 0) {
+          lev++;
+          idelta--;
+          itotal++;
+        } else {
+          if (lev == 0) continue;
+          lev--;
+          idelta++;
+          itotal--;
+        }
+        p->evib = lev*kthetav;
+        if (vibmode) vibmode[fplist[s.first+n]][0] = lev;
+      }
+      evibnew += itotal*kthetav;
+    } else {
+      for (int n = 0; n < s.np; n++)
+        evibnew += particles[fplist[s.first+n]].evib;
+    }
+  }
+
+  // translation: shift to the old mixture velocity and scale the
+  //   velocities relative to it so that the total energy is conserved,
+  //   Kim and Jun (2025a) Eqs. (113), (119)
+  // if the internal modes took more energy than the translational mode
+  //   holds, or there is no thermal motion to take their change, undo
+  //   their change in this cell
+
+  double mv[3] = {0.0,0.0,0.0}, mtot = 0.0;
+  for (int m = 0; m < np; m++) {
+    Particle::OnePart *p = &particles[fplist[m]];
+    double mass = species[p->ispecies].mass;
+    mv[0] += mass*p->v[0];
+    mv[1] += mass*p->v[1];
+    mv[2] += mass*p->v[2];
+    mtot += mass;
+  }
+  double vstar[3] = {mv[0]/mtot, mv[1]/mtot, mv[2]/mtot};
+  double etrstar = 0.0;
+  for (int m = 0; m < np; m++) {
+    Particle::OnePart *p = &particles[fplist[m]];
+    double mass = species[p->ispecies].mass;
+    double dx = p->v[0]-vstar[0], dy = p->v[1]-vstar[1], dz = p->v[2]-vstar[2];
+    etrstar += 0.5*mass*(dx*dx + dy*dy + dz*dz);
+  }
+
+  double etrnew = etrold + (erotold + evibold) - (erotnew + evibnew);
+  if (etrnew <= 0.0 || etrstar <= 0.0) {
+    for (int a = 0; a < nmix; a++) {
+      MixSpecies &s = msp[a];
+      for (int n = 0; n < s.np; n++) {
+        int m = s.first + n;
+        Particle::OnePart *p = &particles[fplist[m]];
+        p->erot = erot_old[m];
+        p->evib = evib_old[m];
+        if (s.vibflag && vibmode) vibmode[fplist[m]][0] = lev_old[m];
+      }
+    }
+    etrnew = etrold;
+  }
+
+  double alpha = (etrstar > 0.0) ? sqrt(etrnew/etrstar) : 1.0;
+  for (int m = 0; m < np; m++) {
+    double *v = particles[fplist[m]].v;
+    for (int k = 0; k < 3; k++)
+      v[k] = vmix[k] + alpha*(v[k]-vstar[k]);
+  }
+}
+
+/* ----------------------------------------------------------------------
+   nonlinear drift coefficients chi_ij (symmetric) and gamma_i of
+     species S for ESFPM+, Kim and Jun (2025a) Eqs. (98)-(102)
+   N_i = chi_ij (C^_j - <C^_j>) + gamma_i (C^2 - <C^2>), with particle
+     means <>, so that N adds no momentum
+   the 9 unknowns solve Kim and Jun (2025a) Eqs. (101)-(102):
+     P_N(C^_i C^_j) = P_Boltz(C^_i C^_j) - P_ESFPM(C^_i C^_j)
+     P_N(C^_i C^2)  = P_Boltz(C^_i C^2) - P_ESFPM(C^_i C^2)
+   P_ESFPM from the drift and diffusion coefficients actually used,
+     Kim and Jun (2025a) Eqs. (30)-(33), so that it includes the positivity
+     fixes, as Kim and Jun (2025a) Sec. V.E prescribes for ESFPM+
+   s.nlflag = 1 if the system is solved
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_nonlinear(MixSpecies &s)
+{
+  double rho = s.rho;
+  double tau = s.tau;
+  double dt = update->dt;
+  double *u = s.r1;
+
+  // p^_ij = rho <C^_i C^_j>, q^_i from <C^_i C^2> = 2 q^_i / rho
+
+  double ph[6];
+  for (int k = 0; k < 6; k++) ph[k] = rho*s.r2[k];
+  double phkk = ph[0] + ph[1] + ph[2];
+  double qh[3];
+  for (int i = 0; i < 3; i++)
+    qh[i] = 0.5*rho*(s.r3[i][0][0] + s.r3[i][1][1] + s.r3[i][2][2]);
+  // D_ij = lam_ij / tau, Kim and Jun (2025a) Eq. (66)
+
+  double d[6];
+  for (int k = 0; k < 6; k++) d[k] = s.lam[k]/tau;
+  double dkk = d[0] + d[1] + d[2];
+
+  // right-hand sides: Boltzmann minus ESFPM production terms
+  // P_ESFPM(C^_i C^_j) = <A_i C^_j + A_j C^_i> + 2 rho D_ij,
+  //   Kim and Jun (2025a) Eqs. (31)-(32), with A of Kim and Jun (2025a)
+  //   Eq. (65)
+  // P_ESFPM(C^_i C^2) = <A_i C^2> + 2 <A_j C^_i C^_j>
+  //   + 2 rho u^_i D_jj + 4 rho u^_j D_ij, Kim and Jun (2025a) Eq. (33)
+  // P_Boltz(C^_i C^_j) = traceless Kim and Jun (2025a) Eq. (49)
+  //   + delta_ij/3 Eq. (48)
+
+  double rhs[9];
+  for (int i = 0; i < 3; i++)
+    for (int j = i; j < 3; j++) {
+      int k = SYM[i][j];
+      double pe = -2.0/tau*(ph[k] - rho*u[i]*u[j]) +
+        rho*(s.kvel[i]*u[j] + s.kvel[j]*u[i]) + 2.0*rho*d[k];
+      double pb = s.psig[k] + ((i == j) ? s.ptr/3.0 : 0.0);
+      rhs[k] = pb - pe;
+    }
+  for (int i = 0; i < 3; i++) {
+    double pe = -6.0*qh[i]/tau + phkk*(s.kvel[i] + u[i]/tau);
+    for (int j = 0; j < 3; j++)
+      pe += 2.0*ph[SYM[i][j]]*(s.kvel[j] + u[j]/tau) +
+        4.0*rho*u[j]*d[SYM[i][j]];
+    pe += 2.0*rho*u[i]*dkk;
+    rhs[6+i] = s.pheat[i] - pe;
+  }
+
+  // covariances of the particle velocities
+  // cv[jk] = cov(C^_j,C^_k), cq[j] = cov(C^2,C^_j), vq = var(C^2)
+  // t3[k][i][j] = cov(C^_k, C^_i C^_j), w[ij] = cov(C^2, C^_i C^_j)
+
+  double cv[6], cq[3], w[6], t3[3][3][3];
+  for (int j = 0; j < 3; j++)
+    for (int k = j; k < 3; k++)
+      cv[SYM[j][k]] = s.r2[SYM[j][k]] - u[j]*u[k];
+  for (int j = 0; j < 3; j++)
+    cq[j] = s.r3[j][0][0] + s.r3[j][1][1] + s.r3[j][2][2] - s.c2avg*u[j];
+  double vq = s.r4[0] + s.r4[1] + s.r4[2] - s.c2avg*s.c2avg;
+  for (int k = 0; k < 6; k++) w[k] = s.r4[k] - s.c2avg*s.r2[k];
+  for (int k = 0; k < 3; k++)
+    for (int i = 0; i < 3; i++)
+      for (int j = 0; j < 3; j++)
+        t3[k][i][j] = s.r3[k][i][j] - u[k]*s.r2[SYM[i][j]];
+
+  // matrix of the linear map x = (chi xx,yy,zz,xy,xz,yz, gamma x,y,z)
+  //   -> left-hand sides of Kim and Jun (2025a) Eqs. (101)-(102), column by
+  //   column
+  // <N_i C^_j f> = rho (chi_ik cv_kj + gamma_i cq_j)
+  // <N_i C^2 f> = rho (chi_ik cq_k + gamma_i vq)
+  // <N_j C^_i C^_j f> = rho sum_j (chi_jk t3_kij + gamma_j w_ij)
+
+  double mat[81];
+  for (int col = 0; col < 9; col++) {
+    double chi[3][3] = {{0,0,0},{0,0,0},{0,0,0}};
+    double gam[3] = {0.0,0.0,0.0};
+    if (col < 6) {
+      for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+          if (SYM[i][j] == col) chi[i][j] = 1.0;
+    } else gam[col-6] = 1.0;
+
+    double en[3][3];
+    for (int i = 0; i < 3; i++)
+      for (int j = 0; j < 3; j++) {
+        double sum = gam[i]*cq[j];
+        for (int k = 0; k < 3; k++) sum += chi[i][k]*cv[SYM[k][j]];
+        en[i][j] = sum;
+      }
+    for (int i = 0; i < 3; i++)
+      for (int j = i; j < 3; j++)
+        mat[SYM[i][j]*9 + col] = rho*(en[i][j] + en[j][i]);
+    for (int i = 0; i < 3; i++) {
+      double sum = gam[i]*vq;
+      for (int k = 0; k < 3; k++) sum += chi[i][k]*cq[k];
+      for (int j = 0; j < 3; j++) {
+        sum += 2.0*gam[j]*w[SYM[i][j]];
+        for (int k = 0; k < 3; k++) sum += 2.0*chi[j][k]*t3[k][i][j];
+      }
+      mat[(6+i)*9 + col] = rho*sum;
+    }
+  }
+
+  // rows and columns scaled to unit size before the solve
+
+  for (int row = 0; row < 9; row++) {
+    double smax = 0.0;
+    for (int col = 0; col < 9; col++)
+      smax = MAX(smax,fabs(mat[row*9+col]));
+    if (smax <= 0.0) return;
+    for (int col = 0; col < 9; col++) mat[row*9+col] /= smax;
+    rhs[row] /= smax;
+  }
+
+  double scale[9];
+  for (int col = 0; col < 9; col++) {
+    double smax = 0.0;
+    for (int row = 0; row < 9; row++)
+      smax = MAX(smax,fabs(mat[row*9+col]));
+    if (smax <= 0.0) return;
+    scale[col] = 1.0/smax;
+    for (int row = 0; row < 9; row++) mat[row*9+col] *= scale[col];
+  }
+
+  double x[9];
+  if (!solve_linear(9,mat,rhs,x)) return;
+  for (int k = 0; k < 9; k++) {
+    x[k] *= scale[k];
+    if (!(fabs(x[k]) < BIG)) return;
+  }
+
+  // the drift changes a velocity by up to wn |N| over the step,
+  //   wn = tau (1 - exp(-dt/tau)) of Kim and Jun (2025a) Eq. (108)
+  // Eqs. (101)-(102) match production rates, i.e. the linear response
+  //   of the moments to N; where wn N is not small against the thermal
+  //   velocity, that response is not linear and the drift would distort
+  //   the distribution, so the species keeps the ESFPM model this step
+
+  double wn = -tau*expm1(-dt/tau);
+  double cth = sqrt(MAX(s.c2avg - (u[0]*u[0]+u[1]*u[1]+u[2]*u[2]),0.0));
+  double nchi = 0.0, ngam = 0.0;
+  for (int k = 0; k < 6; k++) nchi += ((k < 3) ? 1.0 : 2.0)*x[k]*x[k];
+  for (int k = 0; k < 3; k++) ngam += x[6+k]*x[6+k];
+  double amp = wn*(sqrt(nchi) + sqrt(ngam)*cth);
+  if (amp > NLMAX) return;
+
+  for (int k = 0; k < 6; k++) s.chi[k] = x[k];
+  for (int k = 0; k < 3; k++) s.gam[k] = x[6+k];
+  s.nlflag = 1;
+}
+
+/* ----------------------------------------------------------------------
+   solve the N x N system A x = b by Gaussian elimination with partial
+     pivoting, A row-major, A and b are overwritten
+   return 0 if A is singular to working precision
+------------------------------------------------------------------------- */
+
+int CollideFP::solve_linear(int n, double *a, double *b, double *x)
+{
+  double amax = 0.0;
+  for (int k = 0; k < n*n; k++) amax = MAX(amax,fabs(a[k]));
+  if (amax <= 0.0) return 0;
+  double tiny = 1.0e-10*amax;
+
+  for (int k = 0; k < n; k++) {
+    int piv = k;
+    for (int i = k+1; i < n; i++)
+      if (fabs(a[i*n+k]) > fabs(a[piv*n+k])) piv = i;
+    if (fabs(a[piv*n+k]) <= tiny) return 0;
+    if (piv != k) {
+      for (int j = 0; j < n; j++) {
+        double t = a[k*n+j];
+        a[k*n+j] = a[piv*n+j];
+        a[piv*n+j] = t;
+      }
+      double t = b[k];
+      b[k] = b[piv];
+      b[piv] = t;
+    }
+    for (int i = k+1; i < n; i++) {
+      double f = a[i*n+k]/a[k*n+k];
+      for (int j = k; j < n; j++) a[i*n+j] -= f*a[k*n+j];
+      b[i] -= f*b[k];
+    }
+  }
+  for (int i = n-1; i >= 0; i--) {
+    double sum = b[i];
+    for (int j = i+1; j < n; j++) sum -= a[i*n+j]*x[j];
+    x[i] = sum/a[i*n+i];
+  }
+  return 1;
+}

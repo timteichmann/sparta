@@ -28,6 +28,7 @@
      USP-FPM second-order time integration
    Kim and Jun (2025a), doi:10.1063/5.0258301:
      S. Kim, E. Jun, Phys. Fluids 37, 036111 (2025),
+     ESFPM and ESFPM+ mixture models, see collide_fp_mixture.cpp,
      positivity fixes of the relaxation temperatures (Sec. V.E)
 ------------------------------------------------------------------------- */
 
@@ -54,6 +55,7 @@ enum{NONE,DISCRETE,SMOOTH};            // several files
 enum{CONSTANT,VARIABLE};               // same as CollideVSS
 enum{PERIODIC,OUTFLOW,REFLECT,SURFACE,AXISYM};  // same as Domain
 enum{FIRST,USP};
+enum{ESFPM,ESFPMPLUS};                 // same as collide_fp_mixture.cpp
 
 // layout of the per-cell coefficient vector
 // entries 0 to NGHOST-1 are communicated to ghost cells
@@ -99,6 +101,8 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
   CollideVSS(sparta, vss_nargs(narg,arg), arg)
 {
   scheme = USP;
+  scheme_set = 0;
+  model = ESFPM;
   hybrid = 0;
   ktau = klambda = 0.0;
   nmin = 3;
@@ -110,6 +114,13 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
       if (iarg+2 > narg) error->all(FLERR,"Illegal collide command");
       if (strcmp(arg[iarg+1],"first") == 0) scheme = FIRST;
       else if (strcmp(arg[iarg+1],"usp") == 0) scheme = USP;
+      else error->all(FLERR,"Illegal collide command");
+      scheme_set = 1;
+      iarg += 2;
+    } else if (strcmp(arg[iarg],"model") == 0) {
+      if (iarg+2 > narg) error->all(FLERR,"Illegal collide command");
+      if (strcmp(arg[iarg+1],"esfpm") == 0) model = ESFPM;
+      else if (strcmp(arg[iarg+1],"esfpm+") == 0) model = ESFPMPLUS;
       else error->all(FLERR,"Illegal collide command");
       iarg += 2;
     } else if (strcmp(arg[iarg],"hybrid") == 0) {
@@ -163,6 +174,12 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
 
   ncollstep = 0;
 
+  nmix = 0;
+  msp = NULL;
+  nupair = NULL;
+  fric = texch = NULL;
+  fricmat = fricwork = fricrhs = fricsol = NULL;
+
   irregular = NULL;
   maxsend = maxrecv = 0;
   proclist = NULL;
@@ -188,6 +205,14 @@ CollideFP::~CollideFP()
   memory->destroy(proclist);
   memory->destroy(sbuf);
   memory->destroy(rbuf);
+  delete [] msp;
+  memory->destroy(nupair);
+  memory->destroy(fric);
+  memory->destroy(texch);
+  memory->destroy(fricmat);
+  memory->destroy(fricwork);
+  memory->destroy(fricrhs);
+  memory->destroy(fricsol);
   delete irregular;
 }
 
@@ -197,24 +222,55 @@ void CollideFP::init()
 {
   CollideVSS::init();
 
-  if (mixture->nspecies != 1)
-    error->all(FLERR,"Collide fp requires a single species");
   if (relaxflag != CONSTANT)
     error->all(FLERR,"Collide fp requires collide relax constant");
   if (ambiflag)
     error->all(FLERR,"Collide fp does not support the ambipolar approximation");
 
   Particle::Species *species = particle->species;
-  int isp = mixture->species[0];
-  if (species[isp].vibdof && vibstyle == SMOOTH)
-    error->all(FLERR,"Collide fp does not support vibrate smooth");
-  if (species[isp].vibdof > 2 && vibstyle == DISCRETE)
-    error->all(FLERR,"Collide fp supports only species with one "
-               "vibrational mode");
-  if (species[isp].vibdof == 2 && vibstyle == DISCRETE &&
-      species[isp].vibtemp[0] <= 0.0)
-    error->all(FLERR,"Collide fp requires a positive vibrational "
-               "temperature");
+  for (int m = 0; m < mixture->nspecies; m++) {
+    int isp = mixture->species[m];
+    if (species[isp].vibdof && vibstyle == SMOOTH)
+      error->all(FLERR,"Collide fp does not support vibrate smooth");
+    if (species[isp].vibdof > 2 && vibstyle == DISCRETE)
+      error->all(FLERR,"Collide fp supports only species with one "
+                 "vibrational mode");
+    if (species[isp].vibdof == 2 && vibstyle == DISCRETE &&
+        species[isp].vibtemp[0] <= 0.0)
+      error->all(FLERR,"Collide fp requires a positive vibrational "
+                 "temperature");
+  }
+
+  // several species use the ESFPM or ESFPM+ mixture model of
+  //   Kim and Jun (2025a) with its first-order time integration,
+  //   Kim and Jun (2025a) Sec. V.A
+
+  if (mixture->nspecies > 1) {
+    if (scheme_set && scheme == USP)
+      error->all(FLERR,"Collide fp scheme usp requires a single species");
+    if (interp)
+      error->all(FLERR,"Collide fp interp random requires a single species");
+  }
+
+  if (mixture->nspecies != nmix) {
+    delete [] msp;
+    memory->destroy(nupair);
+    memory->destroy(fric);
+    memory->destroy(texch);
+    memory->destroy(fricmat);
+    memory->destroy(fricwork);
+    memory->destroy(fricrhs);
+    memory->destroy(fricsol);
+    nmix = mixture->nspecies;
+    msp = new MixSpecies[nmix];
+    memory->create(nupair,nmix,nmix,"collide:nupair");
+    memory->create(fric,nmix,nmix,"collide:fric");
+    memory->create(texch,nmix,nmix,"collide:texch");
+    memory->create(fricmat,nmix*nmix,"collide:fricmat");
+    memory->create(fricwork,nmix*nmix,"collide:fricwork");
+    memory->create(fricrhs,nmix,"collide:fricrhs");
+    memory->create(fricsol,nmix,"collide:fricsol");
+  }
 
   if (interp && !irregular) irregular = new Irregular(sparta);
 }
@@ -251,13 +307,15 @@ void CollideFP::collisions()
     int np = cinfo[icell].count;
     if (np < 2) continue;
 
-    int isp;
-    if (!cell_moments(icell,np,mom,isp)) continue;
-
     double criteria[2];
-    cell_coeffs(isp,mom,coef[icell]);
-    criteria[0] = coef[icell][NCOEF];
-    criteria[1] = coef[icell][NCOEF+1];
+    if (nmix > 1) mix_moments(icell,np,criteria);
+    else {
+      int isp;
+      if (!cell_moments(icell,np,mom,isp)) continue;
+      cell_coeffs(isp,mom,coef[icell]);
+      criteria[0] = coef[icell][NCOEF];
+      criteria[1] = coef[icell][NCOEF+1];
+    }
 
     double dx = cells[icell].hi[0] - cells[icell].lo[0];
     dx = MAX(dx,cells[icell].hi[1] - cells[icell].lo[1]);
@@ -276,6 +334,11 @@ void CollideFP::collisions()
     else if (dt_tauc[icell] > ktau || dx_lambda[icell] > klambda)
       fpmode[icell] = 1;
     else fpmode[icell] = 0;
+
+    // the mixture model has no coefficients shared between cells,
+    //   so its cells are updated here with the moments just computed
+
+    if (nmix > 1 && fpmode[icell] == 1) mix_update(icell,np);
   }
 
   nmodecell = nlocal;
@@ -289,9 +352,11 @@ void CollideFP::collisions()
 
   // FP update
 
-  for (int icell = 0; icell < nlocal; icell++) {
-    if (fpmode[icell] != 1) continue;
-    fp_update_cell(icell,cinfo[icell].count);
+  if (nmix == 1) {
+    for (int icell = 0; icell < nlocal; icell++) {
+      if (fpmode[icell] != 1) continue;
+      fp_update_cell(icell,cinfo[icell].count);
+    }
   }
   ncollstep++;
 

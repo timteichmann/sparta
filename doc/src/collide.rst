@@ -27,13 +27,14 @@ collide command
          file = filename that lists species with their VSS model parameters
 
 * zero or more keyword/value pairs may be appended
-* keyword = *relax* or (for style *fp* only) *scheme* or *hybrid* or *nmin* or *interp*
+* keyword = *relax* or (for style *fp* only) *scheme* or *model* or *hybrid* or *nmin* or *interp*
 * for style *fp*, the *relax* keyword must come before the other keywords
   
   .. parsed-literal::
   
        relax value = constant or variable
        scheme value = usp or first
+       model value = esfpm or esfpm+
        hybrid values = no or ktau klambda
          no = use the Fokker-Planck model in all cells
          ktau = cells with dt/tau_c > ktau use the Fokker-Planck model
@@ -53,6 +54,7 @@ collide command
    collide vss species all.vss relax variable
    collide fp air n2.vss
    collide fp air n2.vss hybrid 0.5 3.0 interp random
+   collide fp air air.vss model esfpm+ hybrid 0.5 3.0
 
 **Description:**
 
@@ -276,6 +278,67 @@ deviation of the mean vibrational energy from its equilibrium value
 decays by more than a factor 1e-12 over the timestep.  It is accurate
 only for timesteps well below the mean collision time.
 
+If the collision mixture has several species, the mixture model of
+`(Kim25a) <#Kim25a>`_ is used instead of the FPM model.  The particles
+of each species follow an Ornstein-Uhlenbeck process towards the mass
+averaged velocity of the cell plus the diffusion velocity of the
+species, with an anisotropic diffusion of their own.  The momentum and
+energy exchange between the species follows the production terms of
+the Boltzmann collision operator in the 13-moment approximation, and
+the rotational and vibrational energies of each species relax at
+the Landau-Teller rates as for a single species.  The mixture
+temperature is the number-weighted mean of the species temperatures,
+which include the kinetic energy of their diffusion velocities.  The
+mean collision time of each species is that of the VSS parameters of
+all its collision pairs in the *file* argument; as for the *vss*
+style, a pair not listed in the file uses the arithmetic means of the
+parameters of its two species.
+After the update, the rotational and vibrational energy of each species
+and the total momentum and energy of the cell are corrected as for a
+single species.
+
+The *model* keyword selects the mixture model.  For *esfpm*, which is
+the default, the ellipsoidal statistical model of `(Kim25a)
+<#Kim25a>`_ is used, which gives the shear stress of each species its
+Boltzmann production term.  For *esfpm+*, the drift of each species
+contains in addition the linear and cubic terms of `(Kim25a)
+<#Kim25a>`_, so that its heat flux also relaxes at the rate of the
+Boltzmann collision operator.  This term is a correction that is valid
+only near equilibrium; a species of a cell uses the *esfpm* model for a
+timestep if it has fewer than 10 particles in the cell, if the linear
+system for the coefficients of the term cannot be solved, or if the
+term would change its velocities by more than 0.2 of the thermal speed
+over the timestep.  The *model* keyword is ignored for a single species.
+
+The mixture model is integrated with the first-order scheme of
+`(Kim25a) <#Kim25a>`_, with the vibrational levels advanced as for the
+*first* scheme of a single species, so the *scheme usp* and *interp
+random* keywords require a single species.  It differs from `(Kim25a)
+<#Kim25a>`_ as follows:
+
+* The momentum exchange between the species is integrated implicitly
+  (backward Euler) and the temperature exchange between them over the
+  same effective time as the velocity diffusion.  These choices agree
+  with `(Kim25a) <#Kim25a>`_ to first order in the timestep, conserve
+  momentum and energy, and keep the model stable for timesteps of many
+  mean collision times, for which the explicit update of `(Kim25a)
+  <#Kim25a>`_ reverses the diffusion velocities.
+* The collision frequency of a species pair, Eq. (59) of `(Kim25a)
+  <#Kim25a>`_, uses the cube of the mass ratio, which makes the
+  production terms conserve momentum and energy, and the VSS factor
+  1/alpha of the viscosity, so that a single species has the viscosity
+  of the FPM model.
+* The coefficient of the diffusion velocity in Eq. (75) of `(Kim25a)
+  <#Kim25a>`_ has the sign that satisfies its consistency relation,
+  Eq. (91).
+
+The production terms of `(Kim25a) <#Kim25a>`_ are derived for the
+VHS model.  For VSS species, the momentum and temperature exchange
+between the species is faster than with binary VSS collisions by up to
+the ratio 3 alpha / (alpha + 2) of their collision integrals, about
+1.2 for nitrogen.  The viscosity of a single species and of the
+mixture is that of the VSS model.
+
 The *hybrid* keyword selects which cells use the Fokker-Planck model
 `(Kim24b) <#Kim24b>`_.  For *no*, which is the default, every cell with
 at least *nmin* particles does.  Otherwise, a cell uses the
@@ -284,7 +347,12 @@ binary DSMC collisions of the *vss* style otherwise.  Here dt is the
 timestep, dx the largest edge of the cell (so a quasi-1d grid should
 have cells as wide as they are long), tau_c the mean collision
 time and lambda = tau_c (8 k T / pi m)\^(1/2) the mean free path,
-both evaluated from the particles in the cell on every timestep.  The
+both evaluated from the particles in the cell on every timestep.  For
+a mixture, 1/tau_c is the mean of the collision rates of the species
+weighted by their number fractions, with the collision rate of each
+species from Eq. (121) of `(Kim25a) <#Kim25a>`_ at the mixture
+temperature, and lambda is the mean of the mean free paths of the
+species with the same weights.  The
 first condition assigns the Fokker-Planck model to the cells where it
 is cheaper than DSMC; the second to the cells that are too large for
 DSMC.  `(Kim24b) <#Kim24b>`_ use *ktau* = *klambda* = 0.5, or *ktau* =
@@ -326,10 +394,10 @@ collision pair must sum to less than 1, which for a diatomic species
 with omega = 0.74 requires 1/Zrot + 1/Zvib < 0.32.  The
 :doc:`collide\_modify <collide_modify>` command can set them back.
 
-The *fp* style requires *relax constant*, a collision mixture with a
-single species, and vibrational energy that is discrete or not tracked
-(:doc:`collide\_modify <collide_modify>` *vibrate discrete* or *no*);
-species with vibrational energy must have a single vibrational mode.
+The *fp* style requires *relax constant* and vibrational energy that
+is discrete or not tracked (:doc:`collide\_modify <collide_modify>`
+*vibrate discrete* or *no*); species with vibrational energy must
+have a single vibrational mode.
 Gas-phase chemistry, if defined by the :doc:`react <react>` command,
 only occurs in DSMC cells.  The :doc:`compute fp/grid <compute_fp_grid>`
 command outputs which cells used the Fokker-Planck model and their
@@ -376,7 +444,8 @@ support the ambipolar approximation.
 Style = none is the default (no collisions).  If the vss style is
 specified, then relax = constant is the default.  For the fp style,
 the defaults are relax = constant, scheme = usp, hybrid = no, nmin = 3,
-and interp = no.
+model = esfpm, and interp = no.  For a collision mixture with
+several species, the first-order scheme is used.
 
 
 ----------
@@ -443,6 +512,19 @@ https://doi.org/10.1016/j.jcp.2024.112940.
 Fokker-Planck-DSMC approach for high-speed rarefied gas flows,"
 Computers and Fluids, 285, 106456 (2024),
 https://doi.org/10.1016/j.compfluid.2024.106456.
+
+.. _Kim25a:
+
+.. raw:: html
+
+   <span id="Kim25a"></span>
+
+
+
+**(Kim25a)** S. Kim, E. Jun, "A stochastic particle method based on
+the Fokker-Planck-Master equation for rarefied gas flows of diatomic
+mixtures," Physics of Fluids, 37, 036111 (2025),
+https://doi.org/10.1063/5.0258301.
 
 .. _Kim25b:
 
