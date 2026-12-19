@@ -227,6 +227,10 @@ void CollideVSSKokkos::init()
   if (nearcp && subcellflag)
     error->all(FLERR,"Cannot use both nearcp and subcell collision partners");
 
+  if (relax_single || relax_correct)
+    error->all(FLERR,"Cannot (yet) use KOKKOS package with "
+               "'collide_modify relax/select single' or 'relax/correct yes'");
+
   // require mixture to contain all species
 
   int imix = particle->find_mixture(mixID);

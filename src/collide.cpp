@@ -101,6 +101,9 @@ Collide::Collide(SPARTA *sparta, int, char **arg) : Pointers(sparta)
   nearcp = 0;
   nearlimit = 10;
   mcflag = 0;
+  relax_single = 0;
+  relax_correct = 0;
+  cellsetup_flag = 0;
 
   recomb_ijflag = NULL;
 
@@ -534,6 +537,8 @@ template < int NEARCP, int GASTALLY > void Collide::collisions_one()
     volume = cinfo[icell].volume / cinfo[icell].weight;
     if (volume == 0.0) error->one(FLERR,"Collision cell volume is zero");
 
+    if (cellsetup_flag) cell_setup(icell);
+
     // setup particle list for this cell
 
     if (np > npmax) {
@@ -696,6 +701,8 @@ template < int DIM, int GASTALLY > void Collide::collisions_one_subcell()
     ip = cinfo[icell].first;
     volume = cinfo[icell].volume / cinfo[icell].weight;
     if (volume == 0.0) error->one(FLERR,"Collision cell volume is zero");
+
+    if (cellsetup_flag) cell_setup(icell);
 
     // setup particle list and subcell vectors for this cell
 
@@ -1221,6 +1228,8 @@ template < int NEARCP, int GASTALLY > void Collide::collisions_group()
     volume = cinfo[icell].volume / cinfo[icell].weight;
     if (volume == 0.0) error->one(FLERR,"Collision cell volume is zero");
 
+    if (cellsetup_flag) cell_setup(icell);
+
     // reallocate plist and p2g if necessary
 
     if (np > npmax) {
@@ -1522,6 +1531,8 @@ template < int GASTALLY > void Collide::collisions_one_ambipolar()
     ip = cinfo[icell].first;
     volume = cinfo[icell].volume / cinfo[icell].weight;
     if (volume == 0.0) error->one(FLERR,"Collision cell volume is zero");
+
+    if (cellsetup_flag) cell_setup(icell);
 
     // setup particle list for this cell
 
@@ -1836,6 +1847,8 @@ template < int GASTALLY > void Collide::collisions_group_ambipolar()
     ip = cinfo[icell].first;
     volume = cinfo[icell].volume / cinfo[icell].weight;
     if (volume == 0.0) error->one(FLERR,"Collision cell volume is zero");
+
+    if (cellsetup_flag) cell_setup(icell);
 
     // reallocate plist and p2g if necessary
 
@@ -2427,6 +2440,18 @@ void Collide::modify_params(int narg, char **arg)
       if (iarg+2 > narg) error->all(FLERR,"Illegal collide_modify command");
       if (strcmp(arg[iarg+1],"ntc") == 0) mcflag = 0;
       else if (strcmp(arg[iarg+1],"mcf") == 0) mcflag = 1;
+      else error->all(FLERR,"Illegal collide_modify command");
+      iarg += 2;
+    } else if (strcmp(arg[iarg],"relax/select") == 0) {
+      if (iarg+2 > narg) error->all(FLERR,"Illegal collide_modify command");
+      if (strcmp(arg[iarg+1],"multiple") == 0) relax_single = 0;
+      else if (strcmp(arg[iarg+1],"single") == 0) relax_single = 1;
+      else error->all(FLERR,"Illegal collide_modify command");
+      iarg += 2;
+    } else if (strcmp(arg[iarg],"relax/correct") == 0) {
+      if (iarg+2 > narg) error->all(FLERR,"Illegal collide_modify command");
+      if (strcmp(arg[iarg+1],"no") == 0) relax_correct = 0;
+      else if (strcmp(arg[iarg+1],"yes") == 0) relax_correct = 1;
       else error->all(FLERR,"Illegal collide_modify command");
       iarg += 2;
 

@@ -32,6 +32,9 @@ class Collide : protected Pointers {
   int nearlimit;      // limit on neighbor serach for near neigh collisions
   int mcflag;         // 0 for NTC attempt counts (default)
                       // 1 for majorant collision frequency (MCF) attempt counts
+  int relax_single;   // 1 to relax at most one internal mode per collision
+  int relax_correct;  // 1 to scale relaxation probabilities
+                      //   to continuum collision numbers
 
   bigint ncollide_one,nattempt_one,nreact_one;
   bigint ncollide_running,nattempt_running,nreact_running;
@@ -51,6 +54,7 @@ class Collide : protected Pointers {
   virtual int perform_collision(Particle::OnePart *&, Particle::OnePart *&,
                                 Particle::OnePart *&) = 0;
   virtual double extract(int, int, const char *) {return 0.0;}
+  virtual void cell_setup(int) {}
 
   void modify_params(int, char **);
   void reset_vremax();
@@ -69,6 +73,8 @@ class Collide : protected Pointers {
   int *plist;         // list of particle indices for the entire cell
 
   int subcellflag;    // 1 if transient subcell method is enabled
+  int cellsetup_flag; // 1 if cell_setup() is called for each cell
+                      //   before its collisions
 
   // transient subcell method data structs, used per grid cell
   // per-particle vectors are indexed same as plist

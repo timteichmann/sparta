@@ -75,6 +75,7 @@ CollideVSS::CollideVSS(SPARTA *sparta, int narg, char **arg) :
   // allocate per-species prefactor array
 
   memory->create(prefactor,nparams,nparams,"collide:prefactor");
+  memory->create(lambda_vib,nparams,"collide:lambda_vib");
 }
 
 /* ---------------------------------------------------------------------- */
@@ -85,6 +86,7 @@ CollideVSS::~CollideVSS()
 
   memory->destroy(params);
   memory->destroy(prefactor);
+  memory->destroy(lambda_vib);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -97,6 +99,124 @@ void CollideVSS::init()
     error->all(FLERR,"VSS parameters do not match current species");
 
   Collide::init();
+
+  // vibrational DOF Lambda in the relaxation probability correction
+  //   of Zhang and Schwartzentruber (2013), doi:10.1063/1.4825340, Eq. (8):
+  //   continuous (smooth) vibration: Lambda = vibrational DOF
+  //   discrete harmonic oscillator: Lambda = xi_v(T)^2 exp(theta_v/T) / 2
+  //     at the cell translational temperature T,
+  //     set for each cell by cell_setup(), bounded by 2 per mode
+  //   for several discrete modes, Lambda is summed over the modes
+  //     and relax_vib() relaxes them one after another against the
+  //     translational energy, so the correction is approximate there
+  // Lambdamax = largest Lambda, used to check Eq. (9) below
+
+  Particle::Species *species = particle->species;
+  int nspecies = particle->nspecies;
+  double *lambdamax = new double[nspecies];
+
+  cellsetup_flag = 0;
+  for (int isp = 0; isp < nspecies; isp++) {
+    lambda_vib[isp] = lambdamax[isp] = 0.0;
+    if (!species[isp].vibdof) continue;
+    if (vibstyle == SMOOTH)
+      lambda_vib[isp] = lambdamax[isp] = species[isp].vibdof;
+    else if (vibstyle == DISCRETE) {
+      lambdamax[isp] = species[isp].vibdof;
+      if (relax_single && relax_correct) cellsetup_flag = 1;
+    }
+  }
+
+  // with single relaxation, the relaxation fractions of the 4 modes
+  //   of a collision pair must sum to less than 1,
+  //   Zhang and Schwartzentruber (2013), Eq. (9),
+  //   Gimelshein et al. (2002), doi:10.1063/1.1517297, Eq. (5)
+  // with constant relaxation probabilities, check the largest sum
+
+  if (relax_correct && !relax_single)
+    error->all(FLERR,"Collide_modify relax/correct yes requires "
+               "relax/select single");
+
+  if (relax_single && relaxflag == CONSTANT) {
+    double summax = 0.0;
+    for (int isp = 0; isp < nspecies; isp++)
+      for (int jsp = 0; jsp < nspecies; jsp++) {
+        double zeta_t = 5.0 - 2.0*params[isp][jsp].omega;
+        double sum = 0.0;
+        int pair[2] = {isp,jsp};
+        for (int k = 0; k < 2; k++) {
+          int sp = pair[k];
+          double prot = species[sp].rotdof ? species[sp].rotrel : 0.0;
+          double pvib = species[sp].vibdof ? species[sp].vibrel[0] : 0.0;
+          if (relax_correct) {
+            prot *= 1.0 + species[sp].rotdof/zeta_t;
+            pvib *= 1.0 + lambdamax[sp]/zeta_t;
+          }
+          sum += prot + pvib;
+        }
+        summax = MAX(summax,sum);
+      }
+    if (summax >= 1.0)
+      error->all(FLERR,"Relaxation probabilities of a collision pair "
+                 "sum to 1 or more with collide_modify relax/select single");
+  }
+
+  delete [] lambdamax;
+}
+
+/* ----------------------------------------------------------------------
+   set per-cell values before the collisions of cell Icell
+   Lambda of discrete vibrational modes at the cell translational
+     temperature, Zhang and Schwartzentruber (2013), text after Eq. (8),
+     from Gimelshein et al. (2002), Eq. (19) with T = T_t
+   Lambda = xi_v^2 exp(theta_v/T) / 2 = 2 x^2 exp(-x) / (1-exp(-x))^2
+     with x = theta_v/T, summed over the modes of polyatomic species
+------------------------------------------------------------------------- */
+
+void CollideVSS::cell_setup(int icell)
+{
+  Particle::Species *species = particle->species;
+  Particle::OnePart *particles = particle->particles;
+  int *next = particle->next;
+  int nspecies = particle->nspecies;
+
+  // translational temperature of all particles in the cell
+
+  double mass = 0.0, mv[3] = {0.0,0.0,0.0}, mvv = 0.0;
+  int np = 0;
+  for (int ip = grid->cinfo[icell].first; ip >= 0; ip = next[ip]) {
+    double m = species[particles[ip].ispecies].mass;
+    double *v = particles[ip].v;
+    mass += m;
+    mv[0] += m*v[0];
+    mv[1] += m*v[1];
+    mv[2] += m*v[2];
+    mvv += m*(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+    np++;
+  }
+
+  double ttrans = 0.0;
+  if (np > 1)
+    ttrans = (mvv - (mv[0]*mv[0] + mv[1]*mv[1] + mv[2]*mv[2])/mass) /
+      (3.0*update->boltz*np);
+
+  for (int isp = 0; isp < nspecies; isp++) {
+    if (!species[isp].vibdof) continue;
+    double lambda = 0.0;
+    if (ttrans > 0.0) {
+      for (int imode = 0; imode < species[isp].nvibmode; imode++) {
+        // a mode without vibrational temperature is classical: Lambda = 2
+        if (species[isp].vibtemp[imode] <= 0.0) {
+          lambda += 2.0;
+          continue;
+        }
+        double x = species[isp].vibtemp[imode] / ttrans;
+        double em1 = expm1(-x);
+        lambda += 2.0*x*x*exp(-x) / (em1*em1);
+      }
+    }
+    lambda_vib[isp] = lambda;
+  }
 }
 
 /* ----------------------------------------------------------------------
@@ -465,17 +585,10 @@ void CollideVSS::SCATTER_TwoBodyScattering(Particle::OnePart *ip,
 void CollideVSS::EEXCHANGE_NonReactingEDisposal(Particle::OnePart *ip,
                                                 Particle::OnePart *jp)
 {
-
-  double State_prob,Fraction_Rot,Fraction_Vib,E_Dispose;
-  int i,rotdof,vibdof,max_level,ivib;
-
-  Particle::OnePart *p;
   Particle::Species *species = particle->species;
 
-  double AdjustFactor = 0.99999999;
   postcoln.erot = 0.0;
   postcoln.evib = 0.0;
-  double pevib = 0.0;
 
   // handle each kind of energy disposal for non-reacting reactants
 
@@ -484,9 +597,11 @@ void CollideVSS::EEXCHANGE_NonReactingEDisposal(Particle::OnePart *ip,
     jp->erot = 0.0;
     ip->evib = 0.0;
     jp->evib = 0.0;
+    postcoln.etrans = precoln.etrans;
 
   } else {
-    E_Dispose = precoln.etrans;
+    double E_Dispose = precoln.etrans;
+    double omega = params[ip->ispecies][jp->ispecies].omega;
 
     // This is pairwise Borgnakke-Larsen relaxation: each internal mode that
     // relaxes adds back only its OWN energy (E_Dispose += p->erot; sample;
@@ -498,128 +613,226 @@ void CollideVSS::EEXCHANGE_NonReactingEDisposal(Particle::OnePart *ip,
     // only because EEXCHANGE_ReactingEDisposal splits the full collision
     // energy among all modes at once from a single depleting pool.
 
-    for (i = 0; i < 2; i++) {
-      if (i == 0) p = ip;
-      else p = jp;
+    if (relax_single) {
 
-      int sp = p->ispecies;
-      rotdof = species[sp].rotdof;
-      double rotn_phi = species[sp].rotrel;
+      // particle selection prohibiting double relaxation:
+      //   at most one internal mode of one particle relaxes per collision,
+      //   Haas et al. (1994), doi:10.1063/1.868221, Sec. III.C and B.4
+      // selection with one uniform random number Rn,
+      //   Gimelshein et al. (2002), doi:10.1063/1.1517297, Fig. 1:
+      //   the candidate modes occupy disjoint intervals of [0,1)
+      //   whose lengths are their relaxation probabilities P,
+      //   so the fraction of particles relaxing a mode equals its P
+      // the order of the intervals does not change these fractions;
+      //   vibration is listed first
+      // with relax/correct, P = F of Zhang and Schwartzentruber, Eqs. (7)-(8),
+      //   F = (zeta_t + zeta_int)/zeta_t / Z, with zeta_t = 5 - 2 omega
+      //   the DOF of the relative translational energy of colliding pairs,
+      //   Haas et al. (1994), Eqs. (10) and (B11),
+      //   so the DSMC relaxation reproduces the Jeans and Landau-Teller
+      //   equations with relaxation time Z tau_c, Z = 1/rotrel or 1/vibrel
 
-      if (rotdof) {
-        if (relaxflag == VARIABLE) rotn_phi = rotrel(sp,E_Dispose+p->erot);
-        if (rotn_phi >= random->uniform()) {
-          if (rotstyle == NONE) {
-            // return any rotational energy (e.g. from a restart file)
-            //   to the translational pool, so energy is conserved
-            E_Dispose += p->erot;
-            p->erot = 0.0;
-          } else if (rotstyle != NONE && rotdof == 2) {
-            E_Dispose += p->erot;
-            Fraction_Rot =
-              1- pow(random->uniform(),
-                     (1/(2.5-params[ip->ispecies][jp->ispecies].omega)));
-            p->erot = Fraction_Rot * E_Dispose;
-            E_Dispose -= p->erot;
-          } else {
-            E_Dispose += p->erot;
-            p->erot = E_Dispose *
-              sample_bl(random,0.5*species[sp].rotdof-1.0,
-                        1.5-params[ip->ispecies][jp->ispecies].omega);
-            E_Dispose -= p->erot;
-          }
+      Particle::OnePart *cand_part[4];
+      int cand_vib[4];
+      double cand_prob[4];
+      int ncand = 0;
+      double psum = 0.0;
+
+      for (int k = 0; k < 2; k++) {
+        Particle::OnePart *p = (k == 0) ? ip : jp;
+        int sp = p->ispecies;
+        if (!species[sp].vibdof) continue;
+        double phi = species[sp].vibrel[0];
+        if (relaxflag == VARIABLE) phi = vibrel(sp,E_Dispose+p->evib);
+        if (relax_correct) phi *= 1.0 + lambda_vib[sp] / (5.0-2.0*omega);
+        cand_part[ncand] = p;
+        cand_vib[ncand] = 1;
+        cand_prob[ncand] = phi;
+        psum += phi;
+        ncand++;
+      }
+
+      for (int k = 0; k < 2; k++) {
+        Particle::OnePart *p = (k == 0) ? ip : jp;
+        int sp = p->ispecies;
+        if (!species[sp].rotdof) continue;
+        double phi = species[sp].rotrel;
+        if (relaxflag == VARIABLE) phi = rotrel(sp,E_Dispose+p->erot);
+        if (relax_correct) phi *= 1.0 + species[sp].rotdof / (5.0-2.0*omega);
+        cand_part[ncand] = p;
+        cand_vib[ncand] = 0;
+        cand_prob[ncand] = phi;
+        psum += phi;
+        ncand++;
+      }
+
+      // the probabilities must sum to less than 1,
+      //   Zhang and Schwartzentruber (2013), Eq. (9)
+      // init() checks this for constant probabilities
+      // variable probabilities that sum to more than 1 are scaled
+      //   so that one mode always relaxes
+
+      double rn = random->uniform();
+      if (psum > 1.0) rn *= psum;
+
+      double cumul = 0.0;
+      for (int k = 0; k < ncand; k++) {
+        cumul += cand_prob[k];
+        if (rn < cumul) {
+          if (cand_vib[k]) relax_vib(cand_part[k],E_Dispose,omega);
+          else relax_rot(cand_part[k],E_Dispose,omega);
+          break;
         }
       }
-      postcoln.erot += p->erot;
 
-      vibdof = species[sp].vibdof;
-      double vibn_phi = species[sp].vibrel[0];
+      postcoln.erot = ip->erot + jp->erot;
+      postcoln.evib = ip->evib + jp->evib;
 
-      if (vibdof) {
-        if (relaxflag == VARIABLE) vibn_phi = vibrel(sp,E_Dispose+p->evib);
-        if (vibn_phi >= random->uniform()) {
-          if (vibstyle == NONE) {
-            // return any vibrational energy (e.g. from a restart file)
-            //   to the translational pool, so energy is conserved
-            E_Dispose += p->evib;
-            p->evib = 0.0;
+    } else {
+      Particle::OnePart *p;
+      for (int i = 0; i < 2; i++) {
+        if (i == 0) p = ip;
+        else p = jp;
 
-          } else if (vibdof == 2) {
-            if (vibstyle == SMOOTH) {
-              E_Dispose += p->evib;
-              Fraction_Vib =
-                1.0 - pow(random->uniform(),
-                          (1.0/(2.5-params[ip->ispecies][jp->ispecies].omega)));
-              p->evib= Fraction_Vib * E_Dispose;
-              E_Dispose -= p->evib;
+        int sp = p->ispecies;
+        double rotn_phi = species[sp].rotrel;
 
-            } else if (vibstyle == DISCRETE) {
-              E_Dispose += p->evib;
-              max_level = static_cast<int>
-                (E_Dispose / (update->boltz * species[sp].vibtemp[0]));
-              do {
-                ivib = static_cast<int>
-                  (random->uniform()*(max_level+AdjustFactor));
-                p->evib = ivib * update->boltz * species[sp].vibtemp[0];
-                State_prob = pow((1.0 - p->evib / E_Dispose),
-                                 (1.5 - params[ip->ispecies][jp->ispecies].omega));
-              } while (State_prob < random->uniform());
-              E_Dispose -= p->evib;
-
-              // keep fix vibmode level consistent with evib
-
-              if (index_vibmode >= 0)
-                particle->eiarray[particle->ewhich[index_vibmode]]
-                  [p - particle->particles][0] = ivib;
-            }
-
-          } else if (vibdof > 2) {
-            if (vibstyle == SMOOTH) {
-              E_Dispose += p->evib;
-              p->evib = E_Dispose *
-                sample_bl(random,0.5*species[sp].vibdof-1.0,
-                          1.5-params[ip->ispecies][jp->ispecies].omega);
-              E_Dispose -= p->evib;
-
-            } else if (vibstyle == DISCRETE) {
-              p->evib = 0.0;
-
-              int nmode = particle->species[sp].nvibmode;
-              int **vibmode =
-                particle->eiarray[particle->ewhich[index_vibmode]];
-              int pindex = p - particle->particles;
-
-              for (int imode = 0; imode < nmode; imode++) {
-                ivib = vibmode[pindex][imode];
-                E_Dispose += ivib * update->boltz *
-                  particle->species[sp].vibtemp[imode];
-                max_level = static_cast<int>
-                  (E_Dispose / (update->boltz * species[sp].vibtemp[imode]));
-
-                do {
-                  ivib = static_cast<int>
-                    (random->uniform()*(max_level+AdjustFactor));
-                  pevib = ivib * update->boltz * species[sp].vibtemp[imode];
-                  State_prob = pow((1.0 - pevib / E_Dispose),
-                                   (1.5 - params[ip->ispecies][jp->ispecies].omega));
-                } while (State_prob < random->uniform());
-
-                vibmode[pindex][imode] = ivib;
-                p->evib += pevib;
-                E_Dispose -= pevib;
-              }
-            }
-          }
+        if (species[sp].rotdof) {
+          if (relaxflag == VARIABLE) rotn_phi = rotrel(sp,E_Dispose+p->erot);
+          if (rotn_phi >= random->uniform()) relax_rot(p,E_Dispose,omega);
         }
-        postcoln.evib += p->evib;
-      } // end of vibdof if
+        postcoln.erot += p->erot;
+
+        double vibn_phi = species[sp].vibrel[0];
+
+        if (species[sp].vibdof) {
+          if (relaxflag == VARIABLE) vibn_phi = vibrel(sp,E_Dispose+p->evib);
+          if (vibn_phi >= random->uniform()) relax_vib(p,E_Dispose,omega);
+          postcoln.evib += p->evib;
+        }
+      }
     }
+
+    postcoln.etrans = E_Dispose;
   }
 
   // compute portion of energy left over for scattering
 
   postcoln.eint = postcoln.erot + postcoln.evib;
-  postcoln.etrans = E_Dispose;
+}
+
+/* ----------------------------------------------------------------------
+   Borgnakke-Larsen relaxation of the rotational energy of particle P
+   with the translational pool E_Dispose of its collision
+   omega = viscosity exponent of the colliding pair
+------------------------------------------------------------------------- */
+
+void CollideVSS::relax_rot(Particle::OnePart *p, double &E_Dispose,
+                           double omega)
+{
+  int sp = p->ispecies;
+  int rotdof = particle->species[sp].rotdof;
+
+  if (rotstyle == NONE) {
+    // return any rotational energy (e.g. from a restart file)
+    //   to the translational pool, so energy is conserved
+    E_Dispose += p->erot;
+    p->erot = 0.0;
+  } else if (rotdof == 2) {
+    E_Dispose += p->erot;
+    double Fraction_Rot = 1- pow(random->uniform(),(1/(2.5-omega)));
+    p->erot = Fraction_Rot * E_Dispose;
+    E_Dispose -= p->erot;
+  } else {
+    E_Dispose += p->erot;
+    p->erot = E_Dispose * sample_bl(random,0.5*rotdof-1.0,1.5-omega);
+    E_Dispose -= p->erot;
+  }
+}
+
+/* ----------------------------------------------------------------------
+   Borgnakke-Larsen relaxation of the vibrational energy of particle P
+   with the translational pool E_Dispose of its collision
+   omega = viscosity exponent of the colliding pair
+------------------------------------------------------------------------- */
+
+void CollideVSS::relax_vib(Particle::OnePart *p, double &E_Dispose,
+                           double omega)
+{
+  double State_prob;
+  int max_level,ivib;
+
+  Particle::Species *species = particle->species;
+  int sp = p->ispecies;
+  int vibdof = species[sp].vibdof;
+  double AdjustFactor = 0.99999999;
+
+  if (vibstyle == NONE) {
+    // return any vibrational energy (e.g. from a restart file)
+    //   to the translational pool, so energy is conserved
+    E_Dispose += p->evib;
+    p->evib = 0.0;
+
+  } else if (vibdof == 2) {
+    if (vibstyle == SMOOTH) {
+      E_Dispose += p->evib;
+      double Fraction_Vib =
+        1.0 - pow(random->uniform(),(1.0/(2.5-omega)));
+      p->evib= Fraction_Vib * E_Dispose;
+      E_Dispose -= p->evib;
+
+    } else if (vibstyle == DISCRETE) {
+      E_Dispose += p->evib;
+      max_level = static_cast<int>
+        (E_Dispose / (update->boltz * species[sp].vibtemp[0]));
+      do {
+        ivib = static_cast<int>
+          (random->uniform()*(max_level+AdjustFactor));
+        p->evib = ivib * update->boltz * species[sp].vibtemp[0];
+        State_prob = pow((1.0 - p->evib / E_Dispose),(1.5 - omega));
+      } while (State_prob < random->uniform());
+      E_Dispose -= p->evib;
+
+      // keep fix vibmode level consistent with evib
+
+      if (index_vibmode >= 0)
+        particle->eiarray[particle->ewhich[index_vibmode]]
+          [p - particle->particles][0] = ivib;
+    }
+
+  } else if (vibdof > 2) {
+    if (vibstyle == SMOOTH) {
+      E_Dispose += p->evib;
+      p->evib = E_Dispose * sample_bl(random,0.5*vibdof-1.0,1.5-omega);
+      E_Dispose -= p->evib;
+
+    } else if (vibstyle == DISCRETE) {
+      p->evib = 0.0;
+
+      int nmode = species[sp].nvibmode;
+      int **vibmode = particle->eiarray[particle->ewhich[index_vibmode]];
+      int pindex = p - particle->particles;
+
+      for (int imode = 0; imode < nmode; imode++) {
+        ivib = vibmode[pindex][imode];
+        E_Dispose += ivib * update->boltz * species[sp].vibtemp[imode];
+        max_level = static_cast<int>
+          (E_Dispose / (update->boltz * species[sp].vibtemp[imode]));
+
+        double pevib;
+        do {
+          ivib = static_cast<int>
+            (random->uniform()*(max_level+AdjustFactor));
+          pevib = ivib * update->boltz * species[sp].vibtemp[imode];
+          State_prob = pow((1.0 - pevib / E_Dispose),(1.5 - omega));
+        } while (State_prob < random->uniform());
+
+        vibmode[pindex][imode] = ivib;
+        p->evib += pevib;
+        E_Dispose -= pevib;
+      }
+    }
+  }
 }
 
 /* ---------------------------------------------------------------------- */

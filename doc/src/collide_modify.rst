@@ -11,7 +11,7 @@ collide\_modify command
    collide_modify keyword values ...
 
 * one or more keyword/value pairs may be listed
-* keywords = *vremax* or *remain* or *scheme* or *partners* or *ambipolar* or *rotate* or *vibrate*
+* keywords = *vremax* or *remain* or *scheme* or *partners* or *ambipolar* or *rotate* or *vibrate* or *relax/select* or *relax/correct*
   
   .. parsed-literal::
   
@@ -29,6 +29,8 @@ collide\_modify command
        ambipolar value = no or yes
        rotate value = no or smooth
        vibrate value = no or smooth or discrete
+       relax/select value = multiple or single
+       relax/correct value = no or yes
 
 
 
@@ -43,6 +45,7 @@ collide\_modify command
    collide_modify partners nearcp 10
    collide_modify partners subcell
    collide_modify ambipolar yes
+   collide_modify relax/select single relax/correct yes
 
 **Description:**
 
@@ -239,11 +242,67 @@ vibrational mode, then use of the *discrete* option also requires the
 :doc:`fix vibmode <fix_vibmode>` command be used to allocate storage for
 the per-particle mode values.
 
+The *relax/select* keyword sets which internal energy modes of a
+colliding pair can relax in one collision.  Each mode relaxes with the
+Borgnakke-Larsen model, exchanging energy with the relative
+translational energy of the pair.  For *multiple*, which is the
+default, the rotational and then the vibrational mode of each of the
+two particles are tested in turn, each with its own relaxation
+probability, so that several modes can relax in the same collision.
+For *single*, at most one mode of one particle relaxes in a collision
+("particle selection prohibiting double relaxation",
+`(Haas94) <#Haas94>`_).  One random number selects the mode, as in
+`(Gimelshein02) <#Gimelshein02>`_: the vibrational modes of the two
+particles and then their rotational modes occupy disjoint intervals
+whose lengths are their relaxation probabilities, so that each mode
+relaxes in exactly that fraction of the collisions of its particle.
+The vibrational energy of a polyatomic particle counts as one mode
+here: when it relaxes, all its vibrational modes do.
+Only with *single* does the relaxation of each mode and species follow
+the Jeans or Landau-Teller equation independently of the other modes
+and species `(Haas94) <#Haas94>`_.  The relaxation probabilities of a
+colliding pair must then sum to less than 1
+`(Zhang13) <#Zhang13>`_; for constant probabilities (see the
+:doc:`collide <collide>` command) this is checked at the start of a
+run.  Variable probabilities that sum to more than 1 are scaled so that
+they sum to 1.
+
+The *relax/correct* keyword sets how the relaxation probabilities
+relate to the collision numbers Zrot = 1/rotrel and Zvib = 1/vibrel
+read from the :doc:`species <species>` file (or from the variable
+relaxation model of the :doc:`collide <collide>` command).  For *no*,
+which is the default, they are the probabilities themselves.  The
+resulting relaxation is slower than that of the Jeans or Landau-Teller
+equation with relaxation time Z times the mean collision time
+`(Haas94) <#Haas94>`_, `(Gimelshein02) <#Gimelshein02>`_.  For *yes*, which requires
+*relax/select single*, the probabilities are those of
+`(Zhang13) <#Zhang13>`_, so that the relaxation follows these
+equations with Z as continuum collision numbers:
+
+.. math::
+
+   P_{rot} = \frac{\zeta_t + \zeta_{rot}}{\zeta_t} \frac{1}{Z_{rot}}, \qquad
+   P_{vib} = \frac{\zeta_t + \Lambda}{\zeta_t} \frac{1}{Z_{vib}}
+
+where zeta_t = 5 - 2 omega is the number of degrees of freedom of the
+relative translational energy of colliding pairs, with omega the
+viscosity exponent of the pair `(Haas94) <#Haas94>`_, and zeta_rot the
+rotational degrees of freedom of the particle.  For *vibrate smooth*,
+Lambda is the number of vibrational degrees of freedom.  For *vibrate
+discrete*, Lambda = xi_v(T)\^2 exp(theta_v/T) / 2, summed over the
+vibrational modes, with xi_v(T) = 2 (theta_v/T) / (exp(theta_v/T) - 1)
+and T the translational temperature of the grid cell
+`(Gimelshein02) <#Gimelshein02>`_.  For several discrete vibrational
+modes, which relax one after another, this correction is
+approximate.
 
 ----------
 
 
-**Restrictions:** none
+**Restrictions:**
+
+The *relax/select single* and *relax/correct yes* settings are not yet
+supported by the KOKKOS package.
 
 **Related commands:**
 
@@ -252,7 +311,8 @@ the per-particle mode values.
 **Default:**
 
 The option defaults are vremax = (0,yes), remain = yes, scheme = ntc,
-ambipolar no, nearcp no, subcell no, rotate smooth, and vibrate = no.
+ambipolar no, nearcp no, subcell no, rotate smooth, vibrate = no,
+relax/select = multiple, and relax/correct = no.
 
 
 ----------
@@ -285,6 +345,32 @@ Simulation of Gas Flows, Clarendon Press, Oxford (1994).
 "Accuracy and efficiency of the sophisticated direct simulation Monte
 Carlo algorithm for simulating noncontinuum gas flows," Physics of
 Fluids, 21, 017103 (2009).
+
+.. _Gimelshein02:
+
+.. raw:: html
+
+   <span id="Gimelshein02"></span>
+
+
+
+**(Gimelshein02)** N. E. Gimelshein, S. F. Gimelshein, D. A. Levin,
+"Vibrational relaxation rates in the direct simulation Monte Carlo
+method," Physics of Fluids, 14, 4452 (2002),
+https://doi.org/10.1063/1.1517297.
+
+.. _Haas94:
+
+.. raw:: html
+
+   <span id="Haas94"></span>
+
+
+
+**(Haas94)** B. L. Haas, D. B. Hash, G. A. Bird, F. E. Lumpkin,
+H. A. Hassan, "Rates of thermal relaxation in direct simulation Monte
+Carlo methods," Physics of Fluids, 6, 2191 (1994),
+https://doi.org/10.1063/1.868221.
 
 .. _Gallis11:
 
@@ -324,6 +410,20 @@ Modelling, 3(6):453-465 (1988).
 **(Pikus19)** A. Pikus, I. B. Sebastiao, S. Jaiswal, M. A. Gallis,
 A. A. Alexeenko, "DSMC-SPARTA implementation of majorant collision
 frequency scheme," AIP Conference Proceedings, 2132, 070026 (2019).
+
+
+.. _Zhang13:
+
+.. raw:: html
+
+   <span id="Zhang13"></span>
+
+
+
+**(Zhang13)** C. Zhang, T. E. Schwartzentruber, "Inelastic collision
+selection procedures for direct simulation Monte Carlo calculations of
+gas mixtures," Physics of Fluids, 25, 106105 (2013),
+https://doi.org/10.1063/1.4825340.
 
 
 .. _sws: https://sparta.github.io

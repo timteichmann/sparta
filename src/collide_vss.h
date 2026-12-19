@@ -41,6 +41,7 @@ class CollideVSS : public Collide {
   virtual int perform_collision(Particle::OnePart *&, Particle::OnePart *&,
                                 Particle::OnePart *&);
   double extract(int, int, const char *);
+  void cell_setup(int);
 
   struct State {      // two-particle state
     double vr2;
@@ -83,11 +84,15 @@ class CollideVSS : public Collide {
 
   Params **params;             // VSS params for each species
   int nparams;                // # of per-species params read in
+  double *lambda_vib;         // per-species vibrational DOF in the
+                              //   relaxation probability correction
 
   void SCATTER_TwoBodyScattering(Particle::OnePart *,
                                  Particle::OnePart *);
   void EEXCHANGE_NonReactingEDisposal(Particle::OnePart *,
                                       Particle::OnePart *);
+  void relax_rot(Particle::OnePart *, double &, double);
+  void relax_vib(Particle::OnePart *, double &, double);
   void SCATTER_ThreeBodyScattering(Particle::OnePart *,
                                    Particle::OnePart *,
                                    Particle::OnePart *);
@@ -137,5 +142,16 @@ Number of parameters in a line read from file is not valid.
 E: Request for unknown parameter from collide
 
 VSS model does not have the parameter being requested.
+
+E: Collide_modify relax/correct yes requires relax/select single
+
+The corrected relaxation probabilities only apply when at most one
+internal mode of a collision pair relaxes.
+
+E: Relaxation probabilities of a collision pair sum to 1 or more with collide_modify relax/select single
+
+With single relaxation, the relaxation probabilities of the internal
+modes of the two particles of a collision pair must sum to less than
+1.  Use larger collision numbers in the species file.
 
 */
