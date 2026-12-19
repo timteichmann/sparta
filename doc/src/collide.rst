@@ -342,10 +342,12 @@ random* keywords require a single species.  It differs from `(Kim25a)
   viscosity cross section `(Koura91) <#Koura91>`_ relative to its VHS
   value.  This affects the momentum and temperature exchange between
   the species and the exchange parts of the stress and heat flux
-  production; a single species is unchanged.  The terms proportional
-  to the temperature difference of two species in the stress and heat
-  flux production are not scaled; they are those of `(Kim25a)
-  <#Kim25a>`_.
+  production; a single species is unchanged.
+* The terms of the stress and heat flux production that are linear in
+  the temperature difference of two species are evaluated for the
+  omega and alpha of the species pair; `(Kim25a) <#Kim25a>`_ uses
+  those of hard spheres for all molecules.  The terms quadratic in the
+  temperature difference are those of `(Kim25a) <#Kim25a>`_.
 
 The *hybrid* keyword selects which cells use the Fokker-Planck model
 `(Kim24b) <#Kim24b>`_.  For *no*, which is the default, every cell with

@@ -427,11 +427,24 @@ double CollideFP::mix_production()
       //   integrals evaluated by the procedure of Gupta (2015) Sec. 3.1, which
       //   gives supplement Eqs. (13)-(16) for alpha = 1 and
       //   Hepp et al. (2020b) Eqs. (A1), (A3)-(A4) for hard spheres
-      // the Delta theta terms of Eqs. (49)-(50) are kept as in
-      //   Kim and Jun (2025a)
       // a single species is unchanged: its Q(1) parts vanish
+      // Delta theta terms of Eqs. (49)-(50): Kim and Jun (2025a) uses those of
+      //   hard spheres; the terms linear in Delta theta are here those of the
+      //   collision integrals for any omega and alpha, evaluated as
+      //   above from the derivative of the production terms with
+      //   respect to T_a at T_a = T_b; they equal those of Kim and Jun (2025a)
+      //   for hard spheres and vanish for Maxwell molecules except in the
+      //   u^ terms; eg = 5 g - 2 is -1/3 for hard spheres and 0 for
+      //   Maxwell molecules
+      // the terms quadratic in Delta theta are those of Kim and Jun (2025a)
 
       double kap = (pp.alpha+2.0)/(3.0*pp.alpha);
+      double eg = 5.0*g - 2.0;
+      double dha = kap*eg*(32.0*muf-27.0)/(8.0*muf) - eg/(3.0*g);
+      double dhb = -kap*eg*(32.0*muf-5.0)/(8.0*muf) + eg/(3.0*g);
+      double dua = -kap*25.0*g*(4.0*muf-3.0)/(4.0*muf) + 10.0/3.0;
+      double dub = kap*25.0*g*(4.0*muf-1.0)/(4.0*muf) - 10.0/3.0;
+      double dq = 0.5*dth*dth/(8.0*muf);
 
       fric[a][b] = nu*5.0/(12.0*muf)*kap*h1;
       if (thab > 0.0)
@@ -445,8 +458,8 @@ double CollideFP::mix_production()
       for (int k = 0; k < 6; k++) {
         double sm = 0.5*(kap-1.0)*(s.sig[k] - rr*t.sig[k]) +
           kap*(5.0/6.0*h1*mr1*s.sig[k] +
-               h3/3.0*(s.sig[k] - rr*t.sig[k])) +
-          dth/(12.0*muf)*(s.sig[k] + rr*t.sig[k]);
+               h3/3.0*(s.sig[k] - rr*t.sig[k])) -
+          kap*eg/(4.0*muf)*dth*(s.sig[k] + rr*t.sig[k]);
         smix[k] += nu*sm;
         psig[k] -= nu*(s.sig[k] + sm);
       }
@@ -457,11 +470,10 @@ double CollideFP::mix_production()
            kap*(5.0+27.0*muf)/12.0*h4*(s.hred[i] - rr*t.hred[i]) +
            kap*(25.0+5.0*muf)/6.0*h5*s.rho*thab*(s.r1[i]-t.r1[i]) +
            4.0/3.0*(kap-1.0)*muf*(s.hred[i] - rr*t.hred[i]) +
-           dth/(8.0*muf)*((9.0 - 8.0*muf - 0.5*dth)*s.hred[i] -
-                          (5.0 - 24.0*muf - 1.5*dth)/3.0*rr*t.hred[i]) +
-           10.0*dth/(8.0*muf)*
-           ((5.0 - 4.0*muf + 0.5*dth)*s.rho*thab*s.r1[i] -
-            (5.0 - 12.0*muf + 1.5*dth)/3.0*s.rho*thab*t.r1[i]));
+           dth*(dha*s.hred[i] + dhb*rr*t.hred[i] +
+                dua*s.rho*thab*s.r1[i] + dub*s.rho*thab*t.r1[i]) -
+           dq*(s.hred[i] - rr*t.hred[i]) +
+           10.0*dq*s.rho*thab*(s.r1[i] - t.r1[i]));
     }
 
     for (int i = 0; i < 3; i++) s.kheat[i] = kheat[i];
