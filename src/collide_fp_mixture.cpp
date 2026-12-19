@@ -42,7 +42,7 @@ using namespace SPARTA_NS;
 using namespace MathConst;
 
 enum{NONE,DISCRETE,SMOOTH};            // several files
-enum{ESFPM,ESFPMPLUS};                 // same as collide_fp.cpp
+enum{FPM,ESFPM,ESFPMPLUS};             // same as collide_fp.cpp
 
 #define SMALL 1.0e-12
 #define BIG 1.0e300
@@ -225,16 +225,53 @@ void CollideFP::mix_moments(int icell, int np, double *crit)
 }
 
 /* ----------------------------------------------------------------------
-   ESFPM or ESFPM+ update of all particles in cell Icell,
+   update of all particles in cell Icell with the mixture model,
      with the moments of mix_moments()
-   coefficients Kim and Jun (2025a) Sec. IV, time integration
-     Kim and Jun (2025a) Sec. V.A, conservative correction Kim and Jun (2025a)
-     Sec. V.B
+   the stages are model-independent except for the coefficients:
+   - mix_production(): Boltzmann production terms and the exchange
+       between species over the step, shared by models that match them
+   - per-species model coefficients: drift, diffusion and internal
+       relaxation, Kim and Jun (2025a) Sec. IV for ESFPM and ESFPM+
+   - mix_advance(): stochastic update of the particles,
+       Kim and Jun (2025a) Sec. V.A
+   - mix_correct(): conservative correction, Kim and Jun (2025a) Sec. V.B
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_update(int icell, int np)
 {
-  Particle::OnePart *particles = particle->particles;
+  double qint = mix_production();
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    if (s.np == 0) continue;
+    switch (model) {
+    case ESFPM:
+      mix_coeffs_es(s,qint);
+      break;
+    case ESFPMPLUS:
+      mix_coeffs_es(s,qint);
+      if (s.np >= NLMIN) mix_nonlinear(s);
+      break;
+    }
+  }
+
+  double eold[3];
+  mix_advance(np,eold);
+  mix_correct(np,eold);
+}
+
+/* ----------------------------------------------------------------------
+   Boltzmann production terms of all species of the cell, Kim and Jun (2025a)
+     Sec. III, and the momentum and temperature exchange between species over
+     the step
+   sets per species: taurot, tauvib, erot_eq, lev_eq, prot, pvib,
+     prandtl, beta0, sumnu, tau0, kheat, psig, smix, pheat, tdiff,
+     unew, kvel, dte, ptrmix, ptr
+   return Q of Kim and Jun (2025a) Eq. (43) per species
+------------------------------------------------------------------------- */
+
+double CollideFP::mix_production()
+{
   Particle::Species *species = particle->species;
   double boltz = update->boltz;
   double dt = update->dt;
@@ -470,103 +507,122 @@ void CollideFP::mix_update(int icell, int np)
     s.ptr = s.ptrmix + 2.0*qint;
   }
 
-  for (int a = 0; a < nmix; a++) {
-    MixSpecies &s = msp[a];
-    if (s.np == 0) continue;
+  return qint;
+}
 
-    // relaxation temperature, Kim and Jun (2025a) Eqs. (71), (73), (74), with
-    //   the positivity fix of Kim and Jun (2025a) Sec. V.E: negative T~_mix or
-    //   T~_int are dropped if T~_tr < 0
+/* ----------------------------------------------------------------------
+   ESFPM coefficients of species S, Kim and Jun (2025a) Sec. IV, from the
+     production terms of mix_production() and Q = Qint
+   sets ttil, sigt, beta, tau, lam, chol, ktrot, erotexp, qvib, levexp
+     and nlflag = 0
+------------------------------------------------------------------------- */
 
-    double uk = s.r1[0]*s.kvel[0] + s.r1[1]*s.kvel[1] + s.r1[2]*s.kvel[2];
-    double tmixterm = -s.tau0/(3.0*s.rgas)*uk +
-      s.tau0/(6.0*s.rgas*s.rho)*s.ptrmix;
-    double tintterm = s.tau0*qint/(3.0*s.rho*s.rgas);
+void CollideFP::mix_coeffs_es(MixSpecies &s, double qint)
+{
+  double dt = update->dt;
+
+  // relaxation temperature, Kim and Jun (2025a) Eqs. (71), (73), (74), with
+  //   the positivity fix of Kim and Jun (2025a) Sec. V.E: negative T~_mix or
+  //   T~_int are dropped if T~_tr < 0
+
+  double uk = s.r1[0]*s.kvel[0] + s.r1[1]*s.kvel[1] + s.r1[2]*s.kvel[2];
+  double tmixterm = -s.tau0/(3.0*s.rgas)*uk +
+    s.tau0/(6.0*s.rgas*s.rho)*s.ptrmix;
+  double tintterm = s.tau0*qint/(3.0*s.rho*s.rgas);
+  s.ttil = s.ttr + tmixterm + tintterm;
+  if (s.ttil < 0.0) {
+    if (tmixterm < 0.0) tmixterm = 0.0;
+    if (tintterm < 0.0) tintterm = 0.0;
     s.ttil = s.ttr + tmixterm + tintterm;
-    if (s.ttil < 0.0) {
-      if (tmixterm < 0.0) tmixterm = 0.0;
-      if (tintterm < 0.0) tintterm = 0.0;
-      s.ttil = s.ttr + tmixterm + tintterm;
-    }
-
-    // relaxation shear stress, Kim and Jun (2025a) Eqs. (72), (75)
-    // the K term of Kim and Jun (2025a) Eq. (75) is printed as K<i u^j> -
-    //   K<j u^i>; the consistency relation Kim and Jun (2025a) Eq. (91) for
-    //   the shear stress, with Kim and Jun (2025a) Eq. (85), requires K<i u^j>
-    //   + K<j u^i>, the traceless part of K_i u^_j + K_j u^_i, which is used
-    //   here
-
-    double u2 = s.r1[0]*s.r1[0] + s.r1[1]*s.r1[1] + s.r1[2]*s.r1[2];
-    double fac = -0.5*s.tau0/s.beta0;
-    for (int i = 0; i < 3; i++)
-      for (int j = i; j < 3; j++) {
-        int k = SYM[i][j];
-        double d = (i == j) ? 1.0 : 0.0;
-        double uu = s.r1[i]*s.r1[j] - d*u2/3.0;
-        double ku = s.kvel[i]*s.r1[j] + s.kvel[j]*s.r1[i] - d*2.0*uk/3.0;
-        s.sigt[k] = s.sig[k] - s.rho*uu/s.beta0 +
-          fac*(s.rho*ku + s.smix[k]);
-      }
-
-    // beta and tau, Kim and Jun (2025a) Eqs. (76)-(77)
-
-    double lmax = eigmax3(s.sigt)/s.rho;
-    double rt = s.rgas*s.ttil;
-    s.beta = s.beta0;
-    if (lmax > 0.0) s.beta = MAX(s.beta0,-rt/lmax);
-    s.tau = 2.0*(1.0-s.beta)/s.sumnu;
-
-    // tau D_ij = R T~ delta_ij + beta sigma~_ij / rho, Kim and Jun (2025a)
-    //   Eq. (66), and its Cholesky factor; isotropic if not positive definite
-
-    for (int k = 0; k < 6; k++) s.lam[k] = s.beta*s.sigt[k]/s.rho;
-    for (int k = 0; k < 3; k++) s.lam[k] += rt;
-    if (!cholesky3(s.lam,s.chol)) {
-      s.lam[0] = s.lam[1] = s.lam[2] = MAX(rt,0.0);
-      s.lam[3] = s.lam[4] = s.lam[5] = 0.0;
-      s.chol[0] = s.chol[2] = s.chol[5] = sqrt(MAX(rt,0.0));
-      s.chol[1] = s.chol[3] = s.chol[4] = 0.0;
-    }
-
-    // internal relaxation temperatures, Kim and Jun (2025a) Eqs. (80)-(82),
-    //   with the positivity fix of Kim and Jun (2025a) Eq. (123)
-    // expected means after the step, Kim and Jun (2025a) Eqs. (111)-(112),
-    //   (114)-(115); no exchange where the fix applies
-
-    double b2 = -expm1(-2.0*dt/s.tau);
-    s.ktrot = 0.0;
-    s.erotexp = s.erot;
-    if (s.xirot) {
-      double f = s.tau/(2.0*s.taurot);
-      double erel = s.erot + f*(s.erot_eq - s.erot);
-      if (erel < 0.0) {
-        erel = s.erot;
-        f = 0.0;
-      }
-      s.ktrot = 2.0*erel/s.xirot;
-      s.erotexp = s.erot + f*b2*(s.erot_eq - s.erot);
-    }
-    s.qvib = 0.0;
-    s.levexp = s.lev;
-    if (s.vibflag) {
-      double f = s.tau/(2.0*s.tauvib);
-      double lrel = s.lev + f*(s.lev_eq - s.lev);
-      if (lrel < 0.0) {
-        lrel = s.lev;
-        f = 0.0;
-      }
-      s.qvib = lrel/(1.0+lrel);
-      s.levexp = s.lev + f*b2*(s.lev_eq - s.lev);
-    }
-
-    // nonlinear drift coefficients of ESFPM+, Kim and Jun (2025a)
-    //   Eqs. (98)-(102)
-
-    s.nlflag = 0;
-    if (model == ESFPMPLUS && s.np >= NLMIN) mix_nonlinear(s);
   }
 
-  // stochastic update of each particle, Kim and Jun (2025a) Sec. V.A
+  // relaxation shear stress, Kim and Jun (2025a) Eqs. (72), (75)
+  // the K term of Kim and Jun (2025a) Eq. (75) is printed as
+  //   K<i u^j> - K<j u^i>; the consistency relation Kim and Jun (2025a)
+  //   Eq. (91) for the shear stress, with Kim and Jun (2025a) Eq. (85),
+  //   requires K<i u^j> + K<j u^i>, the traceless part of
+  //   K_i u^_j + K_j u^_i, which is used here
+
+  double u2 = s.r1[0]*s.r1[0] + s.r1[1]*s.r1[1] + s.r1[2]*s.r1[2];
+  double fac = -0.5*s.tau0/s.beta0;
+  for (int i = 0; i < 3; i++)
+    for (int j = i; j < 3; j++) {
+      int k = SYM[i][j];
+      double d = (i == j) ? 1.0 : 0.0;
+      double uu = s.r1[i]*s.r1[j] - d*u2/3.0;
+      double ku = s.kvel[i]*s.r1[j] + s.kvel[j]*s.r1[i] - d*2.0*uk/3.0;
+      s.sigt[k] = s.sig[k] - s.rho*uu/s.beta0 +
+        fac*(s.rho*ku + s.smix[k]);
+    }
+
+  // beta and tau, Kim and Jun (2025a) Eqs. (76)-(77)
+
+  double lmax = eigmax3(s.sigt)/s.rho;
+  double rt = s.rgas*s.ttil;
+  s.beta = s.beta0;
+  if (lmax > 0.0) s.beta = MAX(s.beta0,-rt/lmax);
+  s.tau = 2.0*(1.0-s.beta)/s.sumnu;
+
+  // tau D_ij = R T~ delta_ij + beta sigma~_ij / rho, Kim and Jun (2025a)
+  //   Eq. (66), and its Cholesky factor; isotropic if not positive definite
+
+  for (int k = 0; k < 6; k++) s.lam[k] = s.beta*s.sigt[k]/s.rho;
+  for (int k = 0; k < 3; k++) s.lam[k] += rt;
+  if (!cholesky3(s.lam,s.chol)) {
+    s.lam[0] = s.lam[1] = s.lam[2] = MAX(rt,0.0);
+    s.lam[3] = s.lam[4] = s.lam[5] = 0.0;
+    s.chol[0] = s.chol[2] = s.chol[5] = sqrt(MAX(rt,0.0));
+    s.chol[1] = s.chol[3] = s.chol[4] = 0.0;
+  }
+
+  // internal relaxation temperatures, Kim and Jun (2025a) Eqs. (80)-(82), with
+  //   the positivity fix of Kim and Jun (2025a) Eq. (123)
+  // expected means after the step, Kim and Jun (2025a) Eqs. (111)-(112),
+  //   (114)-(115); no exchange where the fix applies
+
+  double b2 = -expm1(-2.0*dt/s.tau);
+  s.ktrot = 0.0;
+  s.erotexp = s.erot;
+  if (s.xirot) {
+    double f = s.tau/(2.0*s.taurot);
+    double erel = s.erot + f*(s.erot_eq - s.erot);
+    if (erel < 0.0) {
+      erel = s.erot;
+      f = 0.0;
+    }
+    s.ktrot = 2.0*erel/s.xirot;
+    s.erotexp = s.erot + f*b2*(s.erot_eq - s.erot);
+  }
+  s.qvib = 0.0;
+  s.levexp = s.lev;
+  if (s.vibflag) {
+    double f = s.tau/(2.0*s.tauvib);
+    double lrel = s.lev + f*(s.lev_eq - s.lev);
+    if (lrel < 0.0) {
+      lrel = s.lev;
+      f = 0.0;
+    }
+    s.qvib = lrel/(1.0+lrel);
+    s.levexp = s.lev + f*b2*(s.lev_eq - s.lev);
+  }
+
+  s.nlflag = 0;
+}
+
+/* ----------------------------------------------------------------------
+   stochastic update of all particles of the cell with the coefficients
+     of each species, Kim and Jun (2025a) Sec. V.A
+   drift towards vmix + unew, diffusion with chol and relaxation time
+     tau, and the nonlinear drift chi, gam if nlflag is set
+   eold = translational energy relative to vmix, rotational and
+     vibrational energy of the cell before the update
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_advance(int np, double *eold)
+{
+  Particle::OnePart *particles = particle->particles;
+  double boltz = update->boltz;
+  double dt = update->dt;
 
   int **vibmode = NULL;
   if (vibstyle == DISCRETE && index_vibmode >= 0)
@@ -639,6 +695,28 @@ void CollideFP::mix_update(int icell, int np)
       }
     }
   }
+
+  eold[0] = etrold;
+  eold[1] = erotold;
+  eold[2] = evibold;
+}
+
+/* ----------------------------------------------------------------------
+   conservative correction of the cell after mix_advance(), Kim and Jun (2025a)
+     Sec. V.B
+   eold = energies before the update, from mix_advance()
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_correct(int np, double *eold)
+{
+  Particle::OnePart *particles = particle->particles;
+  Particle::Species *species = particle->species;
+  double boltz = update->boltz;
+
+  double etrold = eold[0], erotold = eold[1], evibold = eold[2];
+  int **vibmode = NULL;
+  if (vibstyle == DISCRETE && index_vibmode >= 0)
+    vibmode = particle->eiarray[particle->ewhich[index_vibmode]];
 
   // conservative correction, Kim and Jun (2025a) Sec. V.B
   // rotation: scale each species to its expected energy, Kim and Jun (2025a)

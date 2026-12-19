@@ -34,7 +34,7 @@ collide command
   
        relax value = constant or variable
        scheme value = usp or first
-       model value = esfpm or esfpm+
+       model value = fpm or esfpm or esfpm+
        hybrid values = no or ktau klambda
          no = use the Fokker-Planck model in all cells
          ktau = cells with dt/tau_c > ktau use the Fokker-Planck model
@@ -244,9 +244,10 @@ to the number of particles and does not depend on the timestep, so
 that it can be much cheaper than DSMC when the timestep exceeds the
 mean collision time.
 
-The model is the Fokker-Planck-Master (FPM) model of `(Kim24a)
-<#Kim24a>`_.  Within a timestep each particle velocity follows an
-Ornstein-Uhlenbeck process towards the mean velocity of its cell,
+For a single species, the model is the Fokker-Planck-Master (FPM)
+model of `(Kim24a) <#Kim24a>`_.  Within a timestep each particle
+velocity follows an Ornstein-Uhlenbeck process towards the mean
+velocity of its cell,
 with an anisotropic (ellipsoidal statistical) diffusion that gives the
 Prandtl number of the Eucken formula.  The continuous rotational
 energy of each particle follows a Fokker-Planck process with the same
@@ -297,18 +298,21 @@ After the update, the rotational and vibrational energy of each species
 and the total momentum and energy of the cell are corrected as for a
 single species.
 
-The *model* keyword selects the mixture model.  For *esfpm*, which is
-the default, the ellipsoidal statistical model of `(Kim25a)
-<#Kim25a>`_ is used, which gives the shear stress of each species its
-Boltzmann production term.  For *esfpm+*, the drift of each species
-contains in addition the linear and cubic terms of `(Kim25a)
-<#Kim25a>`_, so that its heat flux also relaxes at the rate of the
-Boltzmann collision operator.  This term is a correction that is valid
-only near equilibrium; a species of a cell uses the *esfpm* model for a
-timestep if it has fewer than 10 particles in the cell, if the linear
-system for the coefficients of the term cannot be solved, or if the
-term would change its velocities by more than 0.2 of the thermal speed
-over the timestep.  The *model* keyword is ignored for a single species.
+The *model* keyword selects the kinetic model.  *fpm* is the model of
+a single species and the default for it; *esfpm* and *esfpm+* are
+mixture models, and *esfpm* is the default for several species.
+Selecting a single-species model for a mixture or a mixture model for
+a single species is an error.  For *esfpm*, the ellipsoidal
+statistical model of `(Kim25a) <#Kim25a>`_ is used, which gives the
+shear stress of each species its Boltzmann production term.  For
+*esfpm+*, the drift of each species contains in addition the linear
+and cubic terms of `(Kim25a) <#Kim25a>`_, so that its heat flux also
+relaxes at the rate of the Boltzmann collision operator.  This term is
+a correction that is valid only near equilibrium; a species of a cell
+uses the *esfpm* model for a timestep if it has fewer than 10
+particles in the cell, if the linear system for the coefficients of
+the term cannot be solved, or if the term would change its velocities
+by more than 0.2 of the thermal speed over the timestep.
 
 The mixture model is integrated with the first-order scheme of
 `(Kim25a) <#Kim25a>`_, with the vibrational levels advanced as for the
@@ -444,8 +448,9 @@ support the ambipolar approximation.
 Style = none is the default (no collisions).  If the vss style is
 specified, then relax = constant is the default.  For the fp style,
 the defaults are relax = constant, scheme = usp, hybrid = no, nmin = 3,
-model = esfpm, and interp = no.  For a collision mixture with
-several species, the first-order scheme is used.
+model = fpm for a single species and esfpm for several, and interp =
+no.  For a collision mixture with several species, the first-order
+scheme is used.
 
 
 ----------

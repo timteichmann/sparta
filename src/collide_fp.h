@@ -26,6 +26,27 @@ CollideStyle(fp,CollideFP)
 
 namespace SPARTA_NS {
 
+// kinetic models, selected by the model keyword:
+// - single species: cell_coeffs() calls the model function, which fills
+//     all NCOEF entries of the coefficient vector of a linear drift and
+//     anisotropic diffusion (see collide_fp.cpp) from the cell
+//     properties of cell_props(), for the time integration set by
+//     scheme (FIRST or USP); fp_update_cell(), the conservative
+//     correction and interp random (entries below NGHOST) use only
+//     that vector
+// - mixture: mix_update() calls mix_production() for the Boltzmann
+//     production terms and the exchange between species, then the
+//     model function per species, then mix_advance() and mix_correct()
+//   mix_production() also sets the ES parameters beta0 and tau0 of
+//     Kim and Jun (2025a), which set the step of the temperature exchange; a
+//     model with another relaxation time changes them there
+//   the model function sets per species tau, chol, ktrot, qvib,
+//     erotexp, levexp and nlflag, and chi and gam if nlflag = 1,
+//     which mix_advance() and mix_correct() read
+// a new model adds an enum value in both .cpp files, its keyword in
+//   the constructor, its class (single species or mixture) in init(),
+//   and its case in cell_coeffs() or mix_update()
+
 class CollideFP : public CollideVSS {
  public:
   CollideFP(class SPARTA *, int, char **);
@@ -45,7 +66,8 @@ class CollideFP : public CollideVSS {
  protected:
   int scheme;           // FIRST or USP time integration
   int scheme_set;       // 1 if the scheme keyword was used
-  int model;            // ESFPM or ESFPMPLUS mixture model
+  int model;            // kinetic model: FPM, ESFPM or ESFPMPLUS
+  int model_set;        // 1 if the model keyword was used
   int hybrid;           // 1 if cells switch between FP and DSMC
   double ktau,klambda;  // switching thresholds
   int nmin;             // cells with fewer particles use DSMC
@@ -60,7 +82,6 @@ class CollideFP : public CollideVSS {
   double *erot_old,*evib_old;
   int *lev_old;
   int *fplist;          // particle indices of an FP cell
-
 
   // mixture model, used when the collision mixture has several species
 
@@ -120,7 +141,11 @@ class CollideFP : public CollideVSS {
 
   void mix_moments(int, int, double *);
   void mix_update(int, int);
+  double mix_production();
+  void mix_coeffs_es(MixSpecies &, double);
   void mix_nonlinear(MixSpecies &);
+  void mix_advance(int, double *);
+  void mix_correct(int, double *);
   int solve_linear(int, double *, double *, double *);
 
   // ghost exchange for random interpolation
@@ -132,8 +157,30 @@ class CollideFP : public CollideVSS {
 
   void grow_fp_percell(int);
   void grow_fp_perparticle(int);
+
+  // model-independent properties of a single-species cell
+
+  struct CellProps {
+    double mass;                // particle mass
+    int xirot,vibflag;          // rotational DOF, 1 for discrete vibration
+    double thetav;              // vibrational temperature
+    double rt;                  // k T_tr / m
+    double ttr,trot,tvib;       // temperatures
+    double tsafe;               // T_tr, at least SMALL
+    double etr,erot,evib;       // mean energies per particle
+    double erot_eq,evib_eq;     // their equilibrium values at T_tr
+    double mu_p;                // VSS viscosity / pressure
+    double tauc;                // mean collision time
+    double prandtl;             // Eucken Prandtl number
+    double taurot,tauvib;       // internal relaxation times
+    double pi[6];               // Pi_ij = <C_i C_j>, xx,yy,zz,xy,xz,yz
+    double lmax;                // largest eigenvalue of Pi_ij
+  };
+
   int cell_moments(int, int, double *, int &);
   void cell_coeffs(int, double *, double *);
+  void cell_props(int, double *, CellProps &);
+  void coeffs_fpm(CellProps &, double *, double *);
   void fp_update_cell(int, int);
   int target_cell(int, double *);
   void ghost_exchange();
@@ -164,6 +211,16 @@ E: Collide fp scheme usp requires a single species
 
 The mixture model uses the first-order time integration of its
 reference.
+
+E: Collide fp single-species model used with several species
+
+The FPM model is defined for one species; use esfpm or esfpm+ for a
+mixture.
+
+E: Collide fp mixture model used with a single species
+
+The ESFPM and ESFPM+ models are the mixture models of collide fp; a
+single species uses the FPM model.
 
 E: Collide fp interp random requires a single species
 

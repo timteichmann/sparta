@@ -55,7 +55,7 @@ enum{NONE,DISCRETE,SMOOTH};            // several files
 enum{CONSTANT,VARIABLE};               // same as CollideVSS
 enum{PERIODIC,OUTFLOW,REFLECT,SURFACE,AXISYM};  // same as Domain
 enum{FIRST,USP};
-enum{ESFPM,ESFPMPLUS};                 // same as collide_fp_mixture.cpp
+enum{FPM,ESFPM,ESFPMPLUS};             // same as collide_fp_mixture.cpp
 
 // layout of the per-cell coefficient vector
 // entries 0 to NGHOST-1 are communicated to ghost cells
@@ -102,7 +102,8 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
 {
   scheme = USP;
   scheme_set = 0;
-  model = ESFPM;
+  model = FPM;
+  model_set = 0;
   hybrid = 0;
   ktau = klambda = 0.0;
   nmin = 3;
@@ -119,9 +120,11 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
       iarg += 2;
     } else if (strcmp(arg[iarg],"model") == 0) {
       if (iarg+2 > narg) error->all(FLERR,"Illegal collide command");
-      if (strcmp(arg[iarg+1],"esfpm") == 0) model = ESFPM;
+      if (strcmp(arg[iarg+1],"fpm") == 0) model = FPM;
+      else if (strcmp(arg[iarg+1],"esfpm") == 0) model = ESFPM;
       else if (strcmp(arg[iarg+1],"esfpm+") == 0) model = ESFPMPLUS;
       else error->all(FLERR,"Illegal collide command");
+      model_set = 1;
       iarg += 2;
     } else if (strcmp(arg[iarg],"hybrid") == 0) {
       if (iarg+2 > narg) error->all(FLERR,"Illegal collide command");
@@ -241,9 +244,18 @@ void CollideFP::init()
                  "temperature");
   }
 
-  // several species use the ESFPM or ESFPM+ mixture model of
-  //   Kim and Jun (2025a) with its first-order time integration,
+  // kinetic model: FPM of Kim and Jun (2024a) for a single species by default,
+  //   ESFPM of Kim and Jun (2025a) for several species
+  // the mixture models use the first-order time integration of
   //   Kim and Jun (2025a) Sec. V.A
+
+  if (!model_set) model = (mixture->nspecies > 1) ? ESFPM : FPM;
+  int mixmodel = (model == ESFPM || model == ESFPMPLUS);
+  if (mixture->nspecies > 1 && !mixmodel)
+    error->all(FLERR,"Collide fp single-species model used with "
+               "several species");
+  if (mixture->nspecies == 1 && mixmodel)
+    error->all(FLERR,"Collide fp mixture model used with a single species");
 
   if (mixture->nspecies > 1) {
     if (scheme_set && scheme == USP)
@@ -430,15 +442,39 @@ int CollideFP::cell_moments(int icell, int np, double *mom, int &isp)
 
 /* ----------------------------------------------------------------------
    FP coefficients of a cell from its moments, for species Isp
+   cell_props() gives the gas properties of the cell, the model
+     function turns them into the coefficients
    c[0:NCOEF-1] = coefficients, see enum above
    c[NCOEF] = 1/tau_c, c[NCOEF+1] = 1/lambda for the switching criterion
 ------------------------------------------------------------------------- */
 
 void CollideFP::cell_coeffs(int isp, double *mom, double *c)
 {
+  CellProps cp;
+  cell_props(isp,mom,cp);
+
+  // switching criterion values, Kim and Jun (2024b) Eqs. (27)-(28)
+
+  c[NCOEF] = 1.0/cp.tauc;
+  c[NCOEF+1] = 1.0/(cp.tauc*sqrt(8.0*update->boltz*cp.tsafe/(MY_PI*cp.mass)));
+
+  switch (model) {
+  case FPM:
+    coeffs_fpm(cp,mom,c);
+    break;
+  }
+}
+
+/* ----------------------------------------------------------------------
+   model-independent properties of a cell from its moments, for
+     species Isp: temperatures, energies, VSS viscosity and collision
+     time, Eucken Prandtl number, internal relaxation times
+------------------------------------------------------------------------- */
+
+void CollideFP::cell_props(int isp, double *mom, CellProps &cp)
+{
   Particle::Species *species = particle->species;
   double boltz = update->boltz;
-  double dt = update->dt;
   double mass = species[isp].mass;
 
   int xirot = (rotstyle == NONE) ? 0 : species[isp].rotdof;
@@ -472,11 +508,6 @@ void CollideFP::cell_coeffs(int isp, double *mom, double *c)
   double tauc = pp.alpha*(5.0-2.0*pp.omega)*(7.0-2.0*pp.omega) /
     (5.0*(pp.alpha+1.0)*(pp.alpha+2.0)) * mu_p;
 
-  // switching criterion values, Kim and Jun (2024b) Eqs. (27)-(28)
-
-  c[NCOEF] = 1.0/tauc;
-  c[NCOEF+1] = 1.0/(tauc*sqrt(8.0*boltz*tsafe/(MY_PI*mass)));
-
   // Prandtl number from the Eucken formula, Kim and Jun (2024a) Eq. (101),
   //   with xi_vib of Kim and Jun (2024a) Eq. (7) at T_tr
 
@@ -500,6 +531,52 @@ void CollideFP::cell_coeffs(int isp, double *mom, double *c)
   double pi6[6] = {mom[M_PXX],mom[M_PYY],mom[M_PZZ],
                    mom[M_PXY],mom[M_PXZ],mom[M_PYZ]};
   double lmax = eigmax3(pi6);
+
+  cp.mass = mass;
+  cp.xirot = xirot;
+  cp.vibflag = vibflag;
+  cp.thetav = thetav;
+  cp.rt = rt;
+  cp.ttr = ttr;
+  cp.trot = trot;
+  cp.tvib = tvib;
+  cp.tsafe = tsafe;
+  cp.etr = etr;
+  cp.erot = erot;
+  cp.erot_eq = erot_eq;
+  cp.evib = evib;
+  cp.evib_eq = evib_eq;
+  cp.mu_p = mu_p;
+  cp.tauc = tauc;
+  cp.prandtl = prandtl;
+  cp.taurot = taurot;
+  cp.tauvib = tauvib;
+  for (int k = 0; k < 6; k++) cp.pi[k] = pi6[k];
+  cp.lmax = lmax;
+}
+
+/* ----------------------------------------------------------------------
+   coefficients of the FPM model, Kim and Jun (2024a), from the cell properties
+     Cp and the moments Mom, with the first-order scheme of Kim and Jun (2024a)
+     Sec. 4 or the USP scheme of Kim and Jun (2025b) Sec. 3
+------------------------------------------------------------------------- */
+
+void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
+{
+  double boltz = update->boltz;
+  double dt = update->dt;
+  double mass = cp.mass;
+  int xirot = cp.xirot;
+  int vibflag = cp.vibflag;
+  double thetav = cp.thetav;
+  double rt = cp.rt, ttr = cp.ttr, trot = cp.trot, tvib = cp.tvib;
+  double tsafe = cp.tsafe;
+  double etr = cp.etr, erot = cp.erot, erot_eq = cp.erot_eq;
+  double evib = cp.evib, evib_eq = cp.evib_eq;
+  double mu_p = cp.mu_p, prandtl = cp.prandtl;
+  double taurot = cp.taurot, tauvib = cp.tauvib;
+  double *pi6 = cp.pi;
+  double lmax = cp.lmax;
 
   // energy changes of the modes over the step (per particle)
   // and the decay factor a of the thermal velocity
