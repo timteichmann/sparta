@@ -1,0 +1,58 @@
+################################################################################
+# N2/O2 shock tube with hybrid Fokker-Planck and DSMC collisions
+# the dense gas behind the shock uses the ESFPM+ mixture model,
+# the rarefied gas ahead of it DSMC
+# particles reflect off global box boundaries
+#
+# Note:
+#  - The "comm/sort" option to the "global" command is used to match MPI runs.
+# The "comm/sort" option should not be used for production runs.
+################################################################################
+
+seed	    	    12345
+dimension   	    2
+global              gridcut 0.0 comm/sort yes
+
+boundary	    r r p
+create_box  	    0 0.02 -0.000005 0.000005 -0.5 0.5
+create_grid 	    400 1 1
+balance_grid        rcb cell
+
+region		    HP block 0 0.01 INF INF INF INF
+region		    LP block 0.01 0.02 INF INF INF INF
+
+species		    air.species N2 O2
+mixture		    all N2 O2
+mixture		    hp N2 O2 nrho 1e23 temp 3000 trot 3000 tvib 3000
+mixture		    hp N2 frac 0.79
+mixture		    hp O2 frac 0.21
+mixture		    lp N2 O2 nrho 1.25e22 temp 300 trot 300 tvib 300
+mixture		    lp N2 frac 0.79
+mixture		    lp O2 frac 0.21
+global		    fnum 2e11
+
+create_particles    hp n 0 region HP
+create_particles    lp n 0 region LP
+
+collide             fp all air.vss model esfpm+ hybrid 0.5 3.0
+collide_modify      vibrate discrete rotate smooth
+
+# c_nfp = number of FP cells minus number of cells without particles,
+#   -400 before the first collision step
+# c_dtt, c_dxl = largest dt/tau_c and dx/lambda of a cell
+# v_etot = total energy, conserved by both collision models
+
+compute             f fp/grid all
+compute             nfp reduce sum c_f[1]
+compute             dtt reduce max c_f[2]
+compute             dxl reduce max c_f[3]
+compute             K ke/particle
+compute             KS reduce sum c_K
+compute             EI reduce sum erot evib
+variable            etot equal c_KS+c_EI[1]+c_EI[2]
+
+stats		    50
+stats_style	    step np c_nfp c_dtt c_dxl v_etot
+
+timestep 	    4e-8
+run 		    400

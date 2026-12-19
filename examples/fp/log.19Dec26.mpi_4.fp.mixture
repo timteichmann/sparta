@@ -1,0 +1,139 @@
+SPARTA (27 Aug 2026)
+Running on 4 MPI task(s)
+################################################################################
+# N2/O2 shock tube with hybrid Fokker-Planck and DSMC collisions
+# the dense gas behind the shock uses the ESFPM+ mixture model,
+# the rarefied gas ahead of it DSMC
+# particles reflect off global box boundaries
+#
+# Note:
+#  - The "comm/sort" option to the "global" command is used to match MPI runs.
+# The "comm/sort" option should not be used for production runs.
+################################################################################
+
+seed	    	    12345
+dimension   	    2
+global              gridcut 0.0 comm/sort yes
+
+boundary	    r r p
+create_box  	    0 0.02 -0.000005 0.000005 -0.5 0.5
+Created orthogonal box = (0 -5e-06 -0.5) to (0.02 5e-06 0.5)
+create_grid 	    400 1 1
+WARNING: Could not acquire nearby ghost cells b/c grid partition is not clumped (/home/teichmann/sparta/src/grid.cpp:498)
+Created 400 child grid cells
+  CPU time = 0.00159501 secs
+  create/ghost percent = 96.767 3.23302
+balance_grid        rcb cell
+Balance grid migrated 300 cells
+  CPU time = 0.000568015 secs
+  reassign/sort/migrate/ghost percent = 56.1858 0.440481 28.7647 14.6089
+
+region		    HP block 0 0.01 INF INF INF INF
+region		    LP block 0.01 0.02 INF INF INF INF
+
+species		    air.species N2 O2
+mixture		    all N2 O2
+mixture		    hp N2 O2 nrho 1e23 temp 3000 trot 3000 tvib 3000
+mixture		    hp N2 frac 0.79
+mixture		    hp O2 frac 0.21
+mixture		    lp N2 O2 nrho 1.25e22 temp 300 trot 300 tvib 300
+mixture		    lp N2 frac 0.79
+mixture		    lp O2 frac 0.21
+global		    fnum 2e11
+
+create_particles    hp n 0 region HP
+Created 50000 particles
+  CPU time = 0.00507897 secs
+create_particles    lp n 0 region LP
+Created 6249 particles
+  CPU time = 0.001441 secs
+
+collide             fp all air.vss model esfpm+ hybrid 0.5 3.0
+collide_modify      vibrate discrete rotate smooth
+
+# c_nfp = number of FP cells minus number of cells without particles,
+#   -400 before the first collision step
+# c_dtt, c_dxl = largest dt/tau_c and dx/lambda of a cell
+# v_etot = total energy, conserved by both collision models
+
+compute             f fp/grid all
+compute             nfp reduce sum c_f[1]
+compute             dtt reduce max c_f[2]
+compute             dxl reduce max c_f[3]
+compute             K ke/particle
+compute             KS reduce sum c_K
+compute             EI reduce sum erot evib
+variable            etot equal c_KS+c_EI[1]+c_EI[2]
+
+stats		    50
+stats_style	    step np c_nfp c_dtt c_dxl v_etot
+
+timestep 	    4e-8
+run 		    400
+Memory usage per proc in Mbytes:
+  particles (ave,min,max) = 2.34375 1.5625 3.125
+  grid      (ave,min,max) = 1.51379 1.51379 1.51379
+  surf      (ave,min,max) = 0 0 0
+  modify    (ave,min,max) = 0.00228882 0.00228882 0.00228882
+  total     (ave,min,max) = 3.85983 3.07858 4.64108
+Step Np c_nfp c_dtt c_dxl v_etot 
+       0    56249         -400            0            0 3.1547311e-15 
+      50    56249          242    2.5211146    2.9084935 3.1547311e-15 
+     100    56249          285    2.3800617    2.7616694 3.1547311e-15 
+     150    56249          326     2.445073    2.7597547 3.1547311e-15 
+     200    56249          367    2.3528587    2.6802622 3.1547311e-15 
+     250    56249          397    3.3588875    4.4662103 3.1547311e-15 
+     300    56249          399    3.4481438    4.5780889 3.1547311e-15 
+     350    56249          398    2.6499194    3.5978457 3.1547311e-15 
+     400    56249          400    2.7648841    3.6845838 3.1547311e-15 
+Loop time of 2.04185 on 4 procs for 400 steps with 56249 particles
+Performance: 195.901 timesteps/s, 11.019 Mparticle-step/s
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Move    | 0.22       | 0.38487    | 0.62102    |  26.9 | 18.85
+Coll    | 0.50379    | 0.81692    | 1.2753     |  36.0 | 40.01
+Sort    | 0.011323   | 0.016643   | 0.023802   |   3.8 |  0.82
+Comm    | 0.007753   | 0.008934   | 0.0099198  |   0.9 |  0.44
+Modify  | 0          | 0          | 0          |   0.0 |  0.00
+Output  | 0.0031889  | 0.013455   | 0.019492   |   5.6 |  0.66
+MPI Sync| 0.10984    | 0.80095    | 1.2773     |  54.8 | 39.23
+Other   |            | 6.942e-05  |            |       |  0.00
+
+Particle moves    = 22499600 (22.5M)
+Cells touched     = 33271085 (33.3M)
+Particle comms    = 78060 (78.1K)
+Boundary collides = 44884063 (44.9M)
+Boundary exits    = 0 (0K)
+SurfColl checks   = 0 (0K)
+SurfColl occurs   = 0 (0K)
+Surf reactions    = 0 (0K)
+Collide attempts  = 117076 (0.117M)
+Collide occurs    = 72542 (72.5K)
+Reactions         = 0 (0K)
+Particles stuck   = 0
+Axisymm bad moves = 0
+
+Particle-moves/CPUsec/proc: 2.75481e+06
+Particle-moves/step: 56249
+Cell-touches/particle/step: 1.47874
+Particle comm iterations/step: 2
+Particle fraction communicated: 0.0034694
+Particle fraction colliding with boundary: 1.99488
+Particle fraction exiting boundary: 0
+Surface-checks/particle/step: 0
+Surface-collisions/particle/step: 0
+Surf-reactions/particle/step: 0
+Collision-attempts/particle/step: 0.00520347
+Collisions/particle/step: 0.00322415
+Reactions/particle/step: 0
+
+Particles: 14062.2 ave 18945 max 8832 min
+Histogram: 1 0 0 1 0 0 0 1 0 1
+Cells:      100 ave 100 max 100 min
+Histogram: 4 0 0 0 0 0 0 0 0 0
+GhostCell: 1.5 ave 2 max 1 min
+Histogram: 2 0 0 0 0 0 0 0 0 2
+EmptyCell: 1.5 ave 2 max 1 min
+Histogram: 2 0 0 0 0 0 0 0 0 2

@@ -1,0 +1,5 @@
+# VSS parameters of Kim and Jun (2025a), Phys. Fluids 37, 036111,
+#   doi:10.1063/5.0258301, Table II
+# ID diam omega tref alpha
+N2  4.11E-10  0.74  273.15  1.36
+O2  4.01E-10  0.77  273.15  1.35

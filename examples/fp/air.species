@@ -1,0 +1,6 @@
+# N2 and O2 with Z_rot = 5 and Z_vib = 50
+# masses and vibrational temperatures of Kim and Jun (2025a),
+#   Phys. Fluids 37, 036111, doi:10.1063/5.0258301, Table II
+# ID MolWt Mass ROTDOF ROTrel VIBDOF VIBrel VIBtemp SpecWt Charge
+N2  28.016   4.650E-26  2    0.2   2    0.02    3371.0    1.0      0.0
+O2  32.00    5.312E-26  2    0.2   2    0.02    2256.0    1.0      0.0
