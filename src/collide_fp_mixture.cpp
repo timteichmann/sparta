@@ -18,7 +18,16 @@
 
    Kim and Jun (2025a), doi:10.1063/5.0258301:
      S. Kim, E. Jun, Phys. Fluids 37, 036111 (2025)
-   equation numbers in this file refer to Kim and Jun (2025a)
+   Hepp et al. (2020a), doi:10.1063/5.0017289:
+     C. Hepp, M. Grabe, K. Hannemann, AIP Advances 10, 085219 (2020),
+     and its supplementary material
+   Hepp et al. (2020b), doi:10.1063/1.5141909:
+     C. Hepp, M. Grabe, K. Hannemann, Phys. Fluids 32, 027103 (2020)
+   Koura and Matsumoto (1991), doi:10.1063/1.858184:
+     K. Koura, H. Matsumoto, Phys. Fluids A 3, 2459 (1991)
+   Gupta (2015): V. K. Gupta, Mathematical modeling of rarefied
+     gas-mixtures, PhD thesis, RWTH Aachen University (2015)
+   equation numbers without a reference refer to Kim and Jun (2025a)
 
    notation of Kim and Jun (2025a) Eqs. (1)-(22): v = mass-averaged mixture
      velocity, C^ = c - v, u^ = <C^> diffusion velocity of a species,
@@ -400,18 +409,43 @@ double CollideFP::mix_production()
       double rr = s.rho/t.rho;
       double uu = s.r1[0]*t.r1[0] + s.r1[1]*t.r1[1] + s.r1[2]*t.r1[2];
 
-      fric[a][b] = nu*5.0/(12.0*muf)*h1;
+      // VSS: Eqs. (47)-(50) are the VHS production terms of
+      //   Hepp et al. (2020a), supplement Eqs. (13)-(16); its Eqs. (1)-(4)
+      //   give them for any potential, with collision integrals Sigma(l,r) of
+      //   the cross sections Q(l) = int (1 - cos^l chi) b db, its Eqs. (6)-(7)
+      // VSS, Koura and Matsumoto (1991) Eqs. (15)-(20):
+      //   Q(1)/Q(2) = (alpha+2)/(2 alpha), 3/2 for VHS, with the same speed
+      //   dependence;
+      //   nu(ab) contains Q(2) through the VSS viscosity, so each part with
+      //   Q(1) is kap = (alpha+2)/(3 alpha) times its VHS value
+      // Eqs. (47)-(48), momentum and translational energy exchange,
+      //   contain only Q(1); the Q(2) parts of Eqs. (49)-(50) are
+      //   (sig_a + rr sig_b)/2 and 2Pr h_a - 4/3 muf (h_a - rr h_b), the
+      //   rest is Q(1); Hepp et al. (2020a) supplement Eqs. (1) and (3) give
+      //   this split directly; its Eq. (4) does not reduce to its Eq. (16) in
+      //   the h terms, so the split of Eq. (50) is that of the collision
+      //   integrals evaluated by the procedure of Gupta (2015) Sec. 3.1, which
+      //   gives supplement Eqs. (13)-(16) for alpha = 1 and
+      //   Hepp et al. (2020b) Eqs. (A1), (A3)-(A4) for hard spheres
+      // the Delta theta terms of Eqs. (49)-(50) are kept as in
+      //   Kim and Jun (2025a)
+      // a single species is unchanged: its Q(1) parts vanish
+
+      double kap = (pp.alpha+2.0)/(3.0*pp.alpha);
+
+      fric[a][b] = nu*5.0/(12.0*muf)*kap*h1;
       if (thab > 0.0)
         for (int i = 0; i < 3; i++)
-          kheat[i] -= nu*h2/(24.0*muf*thab) *
+          kheat[i] -= nu*kap*h2/(24.0*muf*thab) *
             (s.hred[i]/s.rho - t.hred[i]/t.rho);
 
-      texch[a][b] = 2.5*nu*h1*t.rgas/(3.0*s.rgas);
-      s.tdiff += 5.0/6.0*nu*h1*mr1*uu/(3.0*s.rgas);
+      texch[a][b] = 2.5*nu*kap*h1*t.rgas/(3.0*s.rgas);
+      s.tdiff += 5.0/6.0*nu*kap*h1*mr1*uu/(3.0*s.rgas);
 
       for (int k = 0; k < 6; k++) {
-        double sm = 5.0/6.0*h1*mr1*s.sig[k] +
-          h3/3.0*(s.sig[k] - rr*t.sig[k]) +
+        double sm = 0.5*(kap-1.0)*(s.sig[k] - rr*t.sig[k]) +
+          kap*(5.0/6.0*h1*mr1*s.sig[k] +
+               h3/3.0*(s.sig[k] - rr*t.sig[k])) +
           dth/(12.0*muf)*(s.sig[k] + rr*t.sig[k]);
         smix[k] += nu*sm;
         psig[k] -= nu*(s.sig[k] + sm);
@@ -419,9 +453,10 @@ double CollideFP::mix_production()
 
       for (int i = 0; i < 3; i++)
         pheat[i] -= nu *
-          (2.0*s.prandtl*s.hred[i] + 2.5*h1*mr1*s.hred[i] +
-           (5.0+27.0*muf)/12.0*h4*(s.hred[i] - rr*t.hred[i]) +
-           (25.0+5.0*muf)/6.0*h5*s.rho*thab*(s.r1[i]-t.r1[i]) +
+          (2.0*s.prandtl*s.hred[i] + kap*2.5*h1*mr1*s.hred[i] +
+           kap*(5.0+27.0*muf)/12.0*h4*(s.hred[i] - rr*t.hred[i]) +
+           kap*(25.0+5.0*muf)/6.0*h5*s.rho*thab*(s.r1[i]-t.r1[i]) +
+           4.0/3.0*(kap-1.0)*muf*(s.hred[i] - rr*t.hred[i]) +
            dth/(8.0*muf)*((9.0 - 8.0*muf - 0.5*dth)*s.hred[i] -
                           (5.0 - 24.0*muf - 1.5*dth)/3.0*rr*t.hred[i]) +
            10.0*dth/(8.0*muf)*

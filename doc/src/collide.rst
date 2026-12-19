@@ -335,13 +335,17 @@ random* keywords require a single species.  It differs from `(Kim25a)
 * The coefficient of the diffusion velocity in Eq. (75) of `(Kim25a)
   <#Kim25a>`_ has the sign that satisfies its consistency relation,
   Eq. (91).
-
-The production terms of `(Kim25a) <#Kim25a>`_ are derived for the
-VHS model.  For VSS species, the momentum and temperature exchange
-between the species is faster than with binary VSS collisions by up to
-the ratio 3 alpha / (alpha + 2) of their collision integrals, about
-1.2 for nitrogen.  The viscosity of a single species and of the
-mixture is that of the VSS model.
+* The production terms of `(Kim25a) <#Kim25a>`_ are those of the VHS
+  model `(Hepp20a) <#Hepp20a>`_.  For VSS species pairs, each part of
+  them that contains the momentum transfer cross section is scaled by
+  (alpha + 2) / (3 alpha), the ratio of the momentum transfer to the
+  viscosity cross section `(Koura91) <#Koura91>`_ relative to its VHS
+  value.  This affects the momentum and temperature exchange between
+  the species and the exchange parts of the stress and heat flux
+  production; a single species is unchanged.  The terms proportional
+  to the temperature difference of two species in the stress and heat
+  flux production are not scaled; they are those of `(Kim25a)
+  <#Kim25a>`_.
 
 The *hybrid* keyword selects which cells use the Fokker-Planck model
 `(Kim24b) <#Kim24b>`_.  For *no*, which is the default, every cell with
@@ -456,6 +460,19 @@ scheme is used.
 ----------
 
 
+.. _Koura91:
+
+.. raw:: html
+
+   <span id="Koura91"></span>
+
+
+
+**(Koura91)** K. Koura and H. Matsumoto, "Variable soft sphere
+molecular model for inverse-power-law or Lennard-Jones potential,"
+Phys Fluids A, 3, 2459 (1991),
+https://doi.org/10.1063/1.858184.
+
 .. _Koura92:
 
 .. raw:: html
@@ -530,6 +547,19 @@ https://doi.org/10.1016/j.compfluid.2024.106456.
 the Fokker-Planck-Master equation for rarefied gas flows of diatomic
 mixtures," Physics of Fluids, 37, 036111 (2025),
 https://doi.org/10.1063/5.0258301.
+
+.. _Hepp20a:
+
+.. raw:: html
+
+   <span id="Hepp20a"></span>
+
+
+
+**(Hepp20a)** C. Hepp, M. Grabe, K. Hannemann, "A kinetic
+Fokker-Planck approach for modeling variable hard-sphere gas
+mixtures," AIP Advances, 10, 085219 (2020),
+https://doi.org/10.1063/5.0017289.
 
 .. _Kim25b:
 
