@@ -327,6 +327,22 @@ random* keywords require a single species.  It differs from `(Kim25a)
   momentum and energy, and keep the model stable for timesteps of many
   mean collision times, for which the explicit update of `(Kim25a)
   <#Kim25a>`_ reverses the diffusion velocities.
+* The energy exchange between the translational mode and the
+  rotational and vibrational modes of all species over the timestep
+  follows from the trapezoidal rule, as in the second-order scheme of
+  `(Kim25b) <#Kim25b>`_ for a single species, with all species sharing
+  the mixture temperature.  It agrees with `(Kim25a) <#Kim25a>`_ to
+  first order in the timestep.  For timesteps above twice the
+  relaxation time of a mode, the exchange is that of a timestep of
+  twice the relaxation time.  The mode then ends a timestep near
+  equilibrium, past it by at most a quarter of its distance for the
+  rotation of a diatomic gas, and approaches it in steps of alternating
+  sign; the trapezoidal rule itself would move it past equilibrium by
+  up to its distance from it.  The scheme of `(Kim25a)
+  <#Kim25a>`_ instead moves a mode per timestep by at most the fraction
+  of its distance from equilibrium given by the ratio of the velocity
+  relaxation time to twice the relaxation time of the mode, so that it
+  lags for timesteps of many mean collision times.
 * The collision frequency of a species pair, Eq. (59) of `(Kim25a)
   <#Kim25a>`_, uses the cube of the mass ratio, which makes the
   production terms conserve momentum and energy, and the VSS factor

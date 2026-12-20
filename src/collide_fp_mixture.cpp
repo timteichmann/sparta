@@ -248,17 +248,17 @@ void CollideFP::mix_moments(int icell, int np, double *crit)
 
 void CollideFP::mix_update(int icell, int np)
 {
-  double qint = mix_production();
+  mix_production();
 
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
     if (s.np == 0) continue;
     switch (model) {
     case ESFPM:
-      mix_coeffs_es(s,qint);
+      mix_coeffs_es(s);
       break;
     case ESFPMPLUS:
-      mix_coeffs_es(s,qint);
+      mix_coeffs_es(s);
       if (s.np >= NLMIN) mix_nonlinear(s);
       break;
     }
@@ -273,13 +273,12 @@ void CollideFP::mix_update(int icell, int np)
    Boltzmann production terms of all species of the cell, Kim and Jun (2025a)
      Sec. III, and the momentum and temperature exchange between species over
      the step
-   sets per species: taurot, tauvib, erot_eq, lev_eq, prot, pvib,
-     prandtl, beta0, sumnu, tau0, kheat, psig, smix, pheat, tdiff,
-     unew, kvel, dte, ptrmix, ptr
-   return Q of Kim and Jun (2025a) Eq. (43) per species
+   sets per species: taurot, tauvib, crot, cvib, trot, tvib, wr, wv,
+     derot, dlev, prandtl, beta0, sumnu, tau0, kheat, psig, smix, pheat,
+     tdiff, unew, kvel, dte, ptrmix, qint, ptr
 ------------------------------------------------------------------------- */
 
-double CollideFP::mix_production()
+void CollideFP::mix_production()
 {
   Particle::Species *species = particle->species;
   double boltz = update->boltz;
@@ -328,26 +327,18 @@ double CollideFP::mix_production()
   // Boltzmann production terms and model coefficients per species
 
   double tsafe = MAX(tmix,SMALL);
-  double qint = 0.0;
 
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
     if (s.np == 0) continue;
 
-    // internal energy relaxation, Landau-Teller form, Kim and Jun (2025a)
-    //   Eqs. (40)-(41) with tau_rot = Z_rot tau_c, tau_vib = Z_vib tau_c,
-    //   Kim and Jun (2025a) Eq. (42), per unit volume
+    // internal relaxation times, Kim and Jun (2025a) Eq. (42):
+    //   tau_rot = Z_rot tau_c, tau_vib = Z_vib tau_c
     // xi_vib for the Prandtl number of Kim and Jun (2025a) Eq. (120) at T^_tr,
     //   as in the single-species model
 
     s.taurot = s.xirot ? s.tauc/species[s.isp].rotrel : 0.0;
     s.tauvib = s.vibflag ? s.tauc/species[s.isp].vibrel[0] : 0.0;
-    s.erot_eq = 0.5*s.xirot*boltz*tsafe;
-    s.lev_eq = s.vibflag ? evib_level(tsafe,s.thetav) : 0.0;
-    s.prot = s.xirot ? s.ndens*(s.erot_eq - s.erot)/s.taurot : 0.0;
-    s.pvib = s.vibflag ?
-      s.ndens*boltz*s.thetav*(s.lev_eq - s.lev)/s.tauvib : 0.0;
-    qint -= s.prot + s.pvib;
 
     double xivib = 0.0;
     if (s.vibflag) {
@@ -362,10 +353,84 @@ double CollideFP::mix_production()
     s.tau0 = 2.0*(1.0-s.beta0)/s.sumnu;
   }
 
-  // Q, Kim and Jun (2025a) Eq. (43): internal energy released, shared equally
-  //   by the species present in the cell
+  // internal energy exchange over the step: the Landau-Teller equations
+  //   of Kim and Jun (2025a) Eqs. (40)-(41) toward equilibrium at T_mix,
+  //   integrated with the trapezoidal rule as in Kim and Jun (2025b)
+  //   Eqs. (17)-(26), all species sharing the translational temperature
+  //   T_mix with heat capacity C_tr = sum_a n_a c_tr
+  // per particle of mode m of species a, with heat capacity c_m:
+  //   de_m = dt/(2 tau_m) c_m [(T - T_m) + (T' - T_m')],
+  //   T' = T - S/C_tr, T_m' = T_m + de_m/c_m, S = sum_m n_a de_m
+  // so with w_m = dt / (dt + 2 tau_m):
+  //   de_m = w_m c_m [2 (T - T_m) - S / C_tr]
+  //   S = sum_m 2 n_a w_m c_m (T - T_m) / (1 + sum_m n_a w_m c_m / C_tr)
+  //   for one species these are Kim and Jun (2025b) Eqs. (18)-(19),
+  //   (24), (38)-(40)
+  // for dt > 2 tau_m the trapezoidal rule moves a mode past equilibrium,
+  //   up to twice its distance for dt >> tau_m, so that it oscillates
+  //   with an amplitude that hardly decays; w_m is capped at 1/2, its
+  //   value at dt = 2 tau_m: a single mode with constant heat capacity
+  //   then ends a step at most r/(2+r) of its distance past the common
+  //   equilibrium, r = n_a c_m / C_tr (1/4 for rotation of a diatomic
+  //   gas), and in a large bath exactly at equilibrium; with the secant
+  //   c_vib below, vibration reaches it only approximately; the
+  //   deviation alternates in sign and decays geometrically
+  // the first-order scheme of Kim and Jun (2025a) Eqs. (80)-(81),
+  //   (111)-(112), (114)-(115) moves a mode by at most tau/(2 tau_m) of
+  //   its distance from equilibrium per step, so it lags for dt >> tau
+  // c_vib is the secant heat capacity of Kim and Jun (2025b) Eqs. (20)-(21)
+  //   between T_mix and the auxiliary vibrational level, with the
+  //   step dt/(2 tau_vib) = w/(1-w) of the capped w and the auxiliary
+  //   level kept non-negative
 
-  qint /= nspresent;
+  double ctr = 0.0, ssum = 0.0, wsum = 0.0;
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    s.wr = s.wv = s.crot = s.cvib = s.trot = s.tvib = 0.0;
+    if (s.np == 0) continue;
+    ctr += 1.5*boltz*s.ndens;
+    if (s.xirot) {
+      s.crot = 0.5*s.xirot*boltz;
+      s.trot = s.erot/s.crot;
+      s.wr = MIN(dt/(dt + 2.0*s.taurot),0.5);
+    }
+    if (s.vibflag) {
+      s.wv = MIN(dt/(dt + 2.0*s.tauvib),0.5);
+      double lev_eq = evib_level(tsafe,s.thetav);
+      double lt = s.lev - s.wv/(1.0-s.wv)*(lev_eq - s.lev);
+      lt = MAX(lt,0.0);
+      double tvt = tvib_from_level(lt,s.thetav);
+      if (fabs(tsafe - tvt) > SMALL*tsafe)
+        s.cvib = boltz*s.thetav*(lev_eq - lt)/(tsafe - tvt);
+      else s.cvib = cv_vib(tsafe,s.thetav);
+      if (s.cvib < 0.0) s.cvib = cv_vib(tsafe,s.thetav);
+      s.tvib = tvib_from_level(s.lev,s.thetav);
+    }
+    ssum += 2.0*s.ndens*(s.wr*s.crot*(tsafe - s.trot) +
+                         s.wv*s.cvib*(tsafe - s.tvib));
+    wsum += s.ndens*(s.wr*s.crot + s.wv*s.cvib);
+  }
+  double sint = ssum/(1.0 + wsum/ctr);
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    s.derot = s.wr*s.crot*(2.0*(tsafe - s.trot) - sint/ctr);
+    s.dlev = 0.0;
+    if (s.vibflag)
+      s.dlev = s.wv*s.cvib*(2.0*(tsafe - s.tvib) - sint/ctr) /
+        (boltz*s.thetav);
+  }
+
+  // Q, Kim and Jun (2025a) Eq. (43): internal energy released over the step,
+  //   -sint, shared equally per volume by the species present in the cell,
+  //   so a trace species takes a large temperature change, which the
+  //   positivity fix of mix_coeffs_es() and the correction of mix_correct()
+  //   bound
+  // qint = Q / dte, the rate of the exchange step dte below, replaces
+  //   Q of Kim and Jun (2025a) Eqs. (48), (74), so that it matches the actual
+  //   change; it agrees with Eq. (43) to first order in dt
+
+  double qstep = -sint/nspresent;
 
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
@@ -551,20 +616,19 @@ double CollideFP::mix_production()
     MixSpecies &s = msp[a];
     if (s.np == 0) continue;
     s.ptrmix = 3.0*s.rho*s.rgas*(fricsol[a] - s.that)/s.dte;
-    s.ptr = s.ptrmix + 2.0*qint;
+    s.qint = qstep/s.dte;
+    s.ptr = s.ptrmix + 2.0*s.qint;
   }
-
-  return qint;
 }
 
 /* ----------------------------------------------------------------------
    ESFPM coefficients of species S, Kim and Jun (2025a) Sec. IV, from the
-     production terms of mix_production() and Q = Qint
+     production terms and the exchange of mix_production()
    sets ttil, sigt, beta, tau, lam, chol, ktrot, erotexp, qvib, levexp
      and nlflag = 0
 ------------------------------------------------------------------------- */
 
-void CollideFP::mix_coeffs_es(MixSpecies &s, double qint)
+void CollideFP::mix_coeffs_es(MixSpecies &s)
 {
   double dt = update->dt;
 
@@ -575,7 +639,7 @@ void CollideFP::mix_coeffs_es(MixSpecies &s, double qint)
   double uk = s.r1[0]*s.kvel[0] + s.r1[1]*s.kvel[1] + s.r1[2]*s.kvel[2];
   double tmixterm = -s.tau0/(3.0*s.rgas)*uk +
     s.tau0/(6.0*s.rgas*s.rho)*s.ptrmix;
-  double tintterm = s.tau0*qint/(3.0*s.rho*s.rgas);
+  double tintterm = s.tau0*s.qint/(3.0*s.rho*s.rgas);
   s.ttil = s.ttr + tmixterm + tintterm;
   if (s.ttil < 0.0) {
     if (tmixterm < 0.0) tmixterm = 0.0;
@@ -622,35 +686,40 @@ void CollideFP::mix_coeffs_es(MixSpecies &s, double qint)
     s.chol[1] = s.chol[3] = s.chol[4] = 0.0;
   }
 
-  // internal relaxation temperatures, Kim and Jun (2025a) Eqs. (80)-(82), with
-  //   the positivity fix of Kim and Jun (2025a) Eq. (123)
-  // expected means after the step, Kim and Jun (2025a) Eqs. (111)-(112),
-  //   (114)-(115); no exchange where the fix applies
+  // internal relaxation temperatures e(T^rel) = e + de/b2, so that the
+  //   relaxation of the Milstein and Gillespie updates over the step moves
+  //   the mean by the exchange de of mix_production(), as Kim and Jun (2025b)
+  //   Eqs. (23), (26) for one species
+  // positivity: de is limited to -b2 e, for which e(T^rel) = 0, the
+  //   limit of the positivity fix of Kim and Jun (2025a) Eq. (123);
+  //   dropping the exchange there, as that fix does, would stop a hot
+  //   mode from relaxing while its step exceeds b2 e; the difference to
+  //   the energy release in qint is taken up by mix_correct()
+  // expected means after the step e + de, in place of Kim and Jun (2025a)
+  //   Eqs. (111)-(112), (114)-(115)
 
   double b2 = -expm1(-2.0*dt/s.tau);
   s.ktrot = 0.0;
   s.erotexp = s.erot;
   if (s.xirot) {
-    double f = s.tau/(2.0*s.taurot);
-    double erel = s.erot + f*(s.erot_eq - s.erot);
-    if (erel < 0.0) {
-      erel = s.erot;
-      f = 0.0;
+    double de = 0.0, erel = s.erot;
+    if (b2 > SMALL) {
+      de = MAX(s.derot,-b2*s.erot);
+      erel = MAX(s.erot + de/b2,0.0);
     }
     s.ktrot = 2.0*erel/s.xirot;
-    s.erotexp = s.erot + f*b2*(s.erot_eq - s.erot);
+    s.erotexp = s.erot + de;
   }
   s.qvib = 0.0;
   s.levexp = s.lev;
   if (s.vibflag) {
-    double f = s.tau/(2.0*s.tauvib);
-    double lrel = s.lev + f*(s.lev_eq - s.lev);
-    if (lrel < 0.0) {
-      lrel = s.lev;
-      f = 0.0;
+    double dl = 0.0, lrel = s.lev;
+    if (b2 > SMALL) {
+      dl = MAX(s.dlev,-b2*s.lev);
+      lrel = MAX(s.lev + dl/b2,0.0);
     }
     s.qvib = lrel/(1.0+lrel);
-    s.levexp = s.lev + f*b2*(s.lev_eq - s.lev);
+    s.levexp = s.lev + dl;
   }
 
   s.nlflag = 0;

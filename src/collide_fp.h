@@ -103,8 +103,12 @@ class CollideFP : public CollideVSS {
     double hred[3];             // reduced heat flux h^_i, per volume
     double tauc;                // mean collision time
     double taurot,tauvib;       // internal relaxation times
-    double erot_eq,lev_eq;      // equilibrium energy, level at T^_tr
-    double prot,pvib;           // internal energy production
+    double crot,cvib;           // internal heat capacities
+    double trot,tvib;           // internal temperatures
+    double wr,wv;               // dt / (dt + 2 tau_rot), ... tau_vib
+    double derot,dlev;          // internal exchange over the step
+    double qint;                // internal energy release per volume,
+                                //   as a rate over dte
     double prandtl;             // Prandtl number
     double sumnu;               // sum of collision frequencies
     double beta0,beta,tau0,tau; // ES parameter, relaxation times
@@ -141,8 +145,8 @@ class CollideFP : public CollideVSS {
 
   void mix_moments(int, int, double *);
   void mix_update(int, int);
-  double mix_production();
-  void mix_coeffs_es(MixSpecies &, double);
+  void mix_production();
+  void mix_coeffs_es(MixSpecies &);
   void mix_nonlinear(MixSpecies &);
   void mix_advance(int, double *);
   void mix_correct(int, double *);
