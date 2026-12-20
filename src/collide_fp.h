@@ -44,7 +44,8 @@ namespace SPARTA_NS {
 //     exchange of scheme FIRST; a model with another relaxation time
 //     changes them there
 //   the model function (for scheme USP mix_coeffs_usp(), called after
-//     mix_stress_trap()) sets per species tau, chol, ktrot, qvib,
+//     mix_stress_trap(), and for ESFPM+ after mix_heat_trap(), with
+//     mix_nonlinear_usp() for the drift) sets per species tau, chol, ktrot, qvib,
 //     erotexp, levexp and nlflag, and chi and gam if nlflag = 1, and
 //     for scheme USP alpha and b2, which mix_pack() stores
 // a new model adds an enum value in both .cpp files, its keyword in
@@ -116,6 +117,8 @@ class CollideFP : public CollideVSS {
     double derot,dlev;          // internal exchange over the step
     double dthat,qstep;         // exchange change of T^, energy release
     double sigtrap[6];          // trapezoidal stress after the step, usp
+    double mtrap[3];            // trapezoidal rho <C^_i C^2> after it, usp
+    int mtrapok;                // 1 if mtrap is set
     double alpha,b2;            // USP decay factor, 1 - alpha^2
     double qint;                // internal energy release per volume,
                                 //   as a rate over dte
@@ -169,6 +172,8 @@ class CollideFP : public CollideVSS {
   double **fric;                // friction coefficients of P(C^_i)
   double **texch;               // temperature exchange coefficients
   double **smat;                // stress production psig_a = -smat(ab) sig_b
+  double **hmat,**wmat;         // heat flux production pheat_a =
+                                //   -hmat(ab) hred_b - wmat(ab) u^_b
   double *fricmat,*fricwork;    // implicit friction matrix and copy
   double *fricrhs,*fricsol;     // its right-hand side and solution
   double vmix[3];               // mixture velocity of the cell
@@ -187,6 +192,9 @@ class CollideFP : public CollideVSS {
   void mix_internal(MixSpecies &, double);
   double theta_trap(double **, double);
   void mix_stress_trap();
+  void mix_heat_trap();
+  void mix_nonlinear_usp(MixSpecies &);
+  void nl_solve(MixSpecies &, double *, double, int);
   int usp_trial(MixSpecies &, double, double, double *, double *,
                 double &, double &, double);
   void mix_nonlinear(MixSpecies &);
@@ -253,11 +261,6 @@ E: Illegal collide command
 
 Self-explanatory.  Check the input script syntax and compare to the
 documentation for the command.
-
-E: Collide fp scheme usp requires model esfpm for several species
-
-The second-order scheme of the mixture model does not support the
-nonlinear drift of the esfpm+ model.
 
 E: Collide fp single-species model used with several species
 

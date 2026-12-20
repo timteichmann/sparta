@@ -182,7 +182,7 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
   nmix = 0;
   msp = NULL;
   nupair = NULL;
-  fric = texch = smat = NULL;
+  fric = texch = smat = hmat = wmat = NULL;
   fricmat = fricwork = fricrhs = fricsol = NULL;
 
   irregular = NULL;
@@ -216,6 +216,8 @@ CollideFP::~CollideFP()
   memory->destroy(fric);
   memory->destroy(texch);
   memory->destroy(smat);
+  memory->destroy(hmat);
+  memory->destroy(wmat);
   memory->destroy(fricmat);
   memory->destroy(fricwork);
   memory->destroy(fricrhs);
@@ -264,9 +266,6 @@ void CollideFP::init()
   // default scheme: usp for a single species, first for a mixture
 
   if (!scheme_set) scheme = (mixture->nspecies > 1) ? FIRST : USP;
-  if (model == ESFPMPLUS && scheme == USP)
-    error->all(FLERR,"Collide fp scheme usp requires model esfpm "
-               "for several species");
 
   if (mixture->nspecies != nmix) {
     delete [] msp;
@@ -274,6 +273,8 @@ void CollideFP::init()
     memory->destroy(fric);
     memory->destroy(texch);
     memory->destroy(smat);
+    memory->destroy(hmat);
+    memory->destroy(wmat);
     memory->destroy(fricmat);
     memory->destroy(fricwork);
     memory->destroy(fricrhs);
@@ -284,6 +285,8 @@ void CollideFP::init()
     memory->create(fric,nmix,nmix,"collide:fric");
     memory->create(texch,nmix,nmix,"collide:texch");
     memory->create(smat,nmix,nmix,"collide:smat");
+    memory->create(hmat,nmix,nmix,"collide:hmat");
+    memory->create(wmat,nmix,nmix,"collide:wmat");
     memory->create(fricmat,nmix*nmix,"collide:fricmat");
     memory->create(fricwork,nmix*nmix,"collide:fricwork");
     memory->create(fricrhs,nmix,"collide:fricrhs");

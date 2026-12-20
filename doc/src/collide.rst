@@ -321,8 +321,9 @@ relaxes at the rate of the Boltzmann collision operator.  This term is
 a correction that is valid only near equilibrium; a species of a cell
 uses the *esfpm* model for a timestep if it has fewer than 10
 particles in the cell, if the linear system for the coefficients of
-the term cannot be solved, or if the term would change its velocities
-by more than 0.2 of the thermal speed over the timestep.
+the term cannot be solved, or, for the first-order scheme, if the term
+would change its velocities by more than 0.2 of the thermal speed over
+the timestep.
 
 By default, the mixture model is integrated with the first-order
 scheme of `(Kim25a) <#Kim25a>`_, with the vibrational levels advanced
@@ -331,8 +332,8 @@ scheme of a single species, it is accurate only for timesteps well
 below the mean collision time: for longer timesteps, the viscosity and
 heat conductivity of the mixture decrease with the timestep.  The
 *scheme usp* keyword selects instead an extension of the second-order
-scheme of `(Kim25b) <#Kim25b>`_ to the *esfpm* mixture model, which is
-specific to SPARTA and requires *model esfpm*:
+scheme of `(Kim25b) <#Kim25b>`_ to the *esfpm* and *esfpm+* mixture
+models, which is specific to SPARTA:
 
 * The shear stresses of all species after the timestep are those of
   the trapezoidal rule for their production terms in `(Kim25a)
@@ -349,6 +350,15 @@ specific to SPARTA and requires *model esfpm*:
   of the new time is raised so that no difference between the species
   changes its sign over the timestep; the shear stresses use the plain
   trapezoidal rule, as for a single species.
+* For *esfpm+*, the heat fluxes of all species after the timestep are
+  those of the trapezoidal rule for their production terms in `(Kim25a)
+  <#Kim25a>`_, and the nonlinear drift of each species supplies the
+  difference to the heat flux that the velocity update gives without
+  it, with no change of the shear stress or temperature.  A drift that
+  would change the velocities by more than 0.2 of the thermal speed is
+  scaled down to that size, and a species with fewer than 10 particles
+  in the cell or a decay factor of magnitude below 0.1 has no
+  nonlinear drift.
 * The vibrational levels are advanced by tau-leaping as for a single
   species.
 * If the diffusion tensor is not positive definite, or the temperature

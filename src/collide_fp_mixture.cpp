@@ -280,7 +280,10 @@ void CollideFP::mix_update(int icell, int np)
 void CollideFP::mix_coeffs(int icell)
 {
   mix_production();
-  if (scheme == USP) mix_stress_trap();
+  if (scheme == USP) {
+    mix_stress_trap();
+    if (model == ESFPMPLUS) mix_heat_trap();
+  }
 
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
@@ -290,9 +293,14 @@ void CollideFP::mix_coeffs(int icell)
       if (scheme == USP) mix_coeffs_usp(s);
       else mix_coeffs_es(s);
       break;
-    case ESFPMPLUS:          // scheme first only, see init()
-      mix_coeffs_es(s);
-      if (s.np >= NLMIN) mix_nonlinear(s);
+    case ESFPMPLUS:
+      if (scheme == USP) {
+        mix_coeffs_usp(s);
+        if (s.np >= NLMIN) mix_nonlinear_usp(s);
+      } else {
+        mix_coeffs_es(s);
+        if (s.np >= NLMIN) mix_nonlinear(s);
+      }
       break;
     }
   }
@@ -328,7 +336,7 @@ void CollideFP::mix_pack(int icell)
     if (scheme == USP) {
       b[MS_A] = s.alpha;
       b[MS_B] = sqrt(MAX(s.b2,0.0));
-      b[MS_FN] = 0.0;
+      b[MS_FN] = update->dt;
     } else {
       double dt = update->dt;
       b[MS_A] = exp(-dt/s.tau);
@@ -381,7 +389,8 @@ void CollideFP::mix_step(int icell, int np)
      the step
    sets per species: taurot, tauvib, crot, cvib, trot, tvib, wr, wv,
      derot, dlev, prandtl, beta0, sumnu, tau0, kheat, psig, smix, pheat,
-     tdiff, unew, kvel, dte, ptrmix, dthat, qstep, qint, ptr, and smat
+     tdiff, unew, kvel, dte, ptrmix, dthat, qstep, qint, ptr, and smat,
+     hmat, wmat
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_production()
@@ -541,7 +550,7 @@ void CollideFP::mix_production()
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
     for (int b = 0; b < nmix; b++)
-      fric[a][b] = texch[a][b] = smat[a][b] = 0.0;
+      fric[a][b] = texch[a][b] = smat[a][b] = hmat[a][b] = wmat[a][b] = 0.0;
     s.kheat[0] = s.kheat[1] = s.kheat[2] = 0.0;
     s.tdiff = 0.0;
     if (s.np == 0) continue;
@@ -651,6 +660,16 @@ void CollideFP::mix_production()
                 dua*s.rho*thab*s.r1[i] + dub*s.rho*thab*t.r1[i]) -
            dq*(s.hred[i] - rr*t.hred[i]) +
            10.0*dq*s.rho*thab*(s.r1[i] - t.r1[i]));
+
+      // pheat above as -hmat(ab) hred_b - wmat(ab) u^_b, for scheme usp
+
+      if (scheme != USP || model != ESFPMPLUS) continue;
+      double c4 = kap*(5.0+27.0*muf)/12.0*h4 + 4.0/3.0*(kap-1.0)*muf - dq;
+      double c5 = kap*(25.0+5.0*muf)/6.0*h5 + 10.0*dq;
+      hmat[a][a] += nu*(2.0*s.prandtl + kap*2.5*h1*mr1 + c4 + dth*dha);
+      hmat[a][b] += nu*rr*(-c4 + dth*dhb);
+      wmat[a][a] += nu*s.rho*thab*(c5 + dth*dua);
+      wmat[a][b] += nu*s.rho*thab*(-c5 + dth*dub);
     }
 
     for (int i = 0; i < 3; i++) s.kheat[i] = kheat[i];
@@ -888,6 +907,125 @@ void CollideFP::mix_stress_trap()
       for (int a = 0; a < nmix; a++) fricsol[a] = msp[a].sig[k];
     for (int a = 0; a < nmix; a++) msp[a].sigtrap[k] = fricsol[a];
   }
+}
+
+/* ----------------------------------------------------------------------
+   third moment M_a = rho <C^_i C^2> of all species after the step for
+     scheme usp with ESFPM+, mtrap: the trapezoidal rule for the heat
+     flux production terms of Kim and Jun (2025a) Eq. (50),
+       dM_a/dt = pheat_a = -sum_b hmat(ab) h_b - sum_b wmat(ab) u^_b,
+       h_b = M_b/2 - 5/2 rho_b theta_b u^_b
+     with hmat and wmat held over the step and u^, theta at the old and
+     the new time, u^' = unew, theta' from the exchange and the
+     internal energy release of mix_production()
+   for a single species at rest this is M' = alpha^3 M, the decay of the
+     velocity update of mix_coeffs_usp()
+   sets mtrapok = 0 for all species if the system is singular, which
+     drops their nonlinear drift for the step
+   SPARTA's own extension of Kim and Jun (2025b) Sec. 3.1, see
+     mix_nonlinear_usp()
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_heat_trap()
+{
+  double dt = update->dt;
+  double qdt = 0.25*dt;
+
+  for (int a = 0; a < nmix; a++) msp[a].mtrapok = 1;
+
+  for (int a = 0; a < nmix; a++)
+    for (int b = 0; b < nmix; b++) {
+      double v = (a == b) ? 1.0 : 0.0;
+      if (msp[a].np && msp[b].np) v += qdt*hmat[a][b];
+      fricmat[a*nmix+b] = v;
+    }
+
+  for (int i = 0; i < 3; i++) {
+    for (int a = 0; a < nmix; a++) {
+      MixSpecies &s = msp[a];
+      double r = 0.0;
+      if (s.np) {
+        r = s.rho*(s.r3[i][0][0] + s.r3[i][1][1] + s.r3[i][2][2]);
+        for (int b = 0; b < nmix; b++) {
+          MixSpecies &t = msp[b];
+          if (t.np == 0) continue;
+          double mb = t.rho*(t.r3[i][0][0] + t.r3[i][1][1] + t.r3[i][2][2]);
+          double thnew = MAX(t.theta + t.rgas*t.dthat +
+                             2.0*t.qstep/(3.0*t.rho),0.0);
+          double g = hmat[a][b]*2.5*t.rho*(t.theta*t.r1[i] +
+                                           thnew*t.unew[i]) -
+            wmat[a][b]*(t.r1[i] + t.unew[i]);
+          r += -qdt*hmat[a][b]*mb + 0.5*dt*g;
+        }
+      }
+      fricrhs[a] = r;
+    }
+    for (int m = 0; m < nmix*nmix; m++) fricwork[m] = fricmat[m];
+    if (!solve_linear(nmix,fricwork,fricrhs,fricsol)) {
+      for (int a = 0; a < nmix; a++) msp[a].mtrapok = 0;
+      return;
+    }
+    for (int a = 0; a < nmix; a++) msp[a].mtrap[i] = fricsol[a];
+  }
+}
+
+/* ----------------------------------------------------------------------
+   nonlinear drift coefficients chi, gam of species S for scheme usp
+     with ESFPM+, after mix_coeffs_usp() and mix_heat_trap()
+   SPARTA's own extension of the ESFPM+ model of Kim and Jun (2025a)
+     Eqs. (98)-(102) to the USP scheme of Kim and Jun (2025b):
+   the update C^' = unew + alpha C~ + fn N + b chol G of mix_advance(),
+     C~ = C^ - u^, changes to first order in fn
+       rho <C^_i C^_j>  by  fn alpha P_N(C^_i C^_j)
+       rho <C^_i C^2>   by  fn alpha^2 P_N(C^_i C^2)
+     with P_N of Kim and Jun (2025a) Eqs. (101)-(102), since <N> = 0 and
+     the terms of unew - alpha u^ vanish once P_N(C^_i C^_j) = 0
+   the stresses and the temperature already take the values of the
+     trapezoidal rule without N, so P_N(C^_i C^_j) = 0, and N supplies
+     the difference between mtrap and the third moment M0 that the
+     update gives without N:
+       P_N(C^_i C^2) = (mtrap - M0)/(fn alpha^2),  fn = dt
+     M0/rho = <Y_i Y^2> + b2 (unew_i lam_jj + 2 lam_ij unew_j),
+     Y = alpha C^ + w, w = unew - alpha u^
+   like the rhs P_Boltz - P_ESFPM of mix_nonlinear(), the target has no
+     term of the internal energy release in rho <C^_i C^2>, which is
+     of order Q u^
+   for alpha^2 < 0.01 the drift would have to be large and the species
+     keeps the ESFPM update
+   a drift that changes velocities by more than NLMAX of the thermal
+     speed over the step is scaled down to that size, which gives part
+     of the heat flux change rather than none
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_nonlinear_usp(MixSpecies &s)
+{
+  double dt = update->dt;
+  double a = s.alpha;
+  double a2 = a*a;
+  if (a2 < 0.01 || !s.mtrapok) return;
+
+  double *u = s.r1;
+  double w[3];
+  for (int i = 0; i < 3; i++) w[i] = s.unew[i] - a*u[i];
+  double w2 = w[0]*w[0] + w[1]*w[1] + w[2]*w[2];
+  double wu = w[0]*u[0] + w[1]*u[1] + w[2]*u[2];
+  double lkk = s.lam[0] + s.lam[1] + s.lam[2];
+
+  double rhs[9];
+  for (int k = 0; k < 6; k++) rhs[k] = 0.0;
+  for (int i = 0; i < 3; i++) {
+    double r3c = s.r3[i][0][0] + s.r3[i][1][1] + s.r3[i][2][2];
+    double wr2 = 0.0, lu = 0.0;
+    for (int j = 0; j < 3; j++) {
+      wr2 += w[j]*s.r2[SYM[i][j]];
+      lu += s.lam[SYM[i][j]]*s.unew[j];
+    }
+    double m0 = a*a2*r3c + 2.0*a2*wr2 + a*w2*u[i] + a2*w[i]*s.c2avg +
+      2.0*a*w[i]*wu + w[i]*w2 + s.b2*(s.unew[i]*lkk + 2.0*lu);
+    rhs[6+i] = (s.mtrap[i] - s.rho*m0)/(dt*a2);
+  }
+
+  nl_solve(s,rhs,dt,1);
 }
 
 /* ----------------------------------------------------------------------
@@ -1389,6 +1527,26 @@ void CollideFP::mix_nonlinear(MixSpecies &s)
     rhs[6+i] = s.pheat[i] - pe;
   }
 
+  // the drift changes a velocity by up to wn |N| over the step,
+  //   wn = tau (1 - exp(-dt/tau)) of Kim and Jun (2025a) Eq. (108)
+
+  nl_solve(s,rhs,-tau*expm1(-dt/tau),0);
+}
+
+/* ----------------------------------------------------------------------
+   solve Kim and Jun (2025a) Eqs. (101)-(102) for the nonlinear drift
+     coefficients chi, gam of species S with right-hand sides RHS
+     (overwritten), for a drift of weight WN over the step
+   a drift that is not small is dropped, or with CLIP = 1 scaled down
+     to the largest allowed size
+   sets s.chi, s.gam and s.nlflag = 1 if solved and kept
+------------------------------------------------------------------------- */
+
+void CollideFP::nl_solve(MixSpecies &s, double *rhs, double wn, int clip)
+{
+  double rho = s.rho;
+  double *u = s.r1;
+
   // covariances of the particle velocities
   // cv[jk] = cov(C^_j,C^_k), cq[j] = cov(C^2,C^_j), vq = var(C^2)
   // t3[k][i][j] = cov(C^_k, C^_i C^_j), w[ij] = cov(C^2, C^_i C^_j)
@@ -1472,20 +1630,21 @@ void CollideFP::mix_nonlinear(MixSpecies &s)
     if (!(fabs(x[k]) < BIG)) return;
   }
 
-  // the drift changes a velocity by up to wn |N| over the step,
-  //   wn = tau (1 - exp(-dt/tau)) of Kim and Jun (2025a) Eq. (108)
+  // the drift changes a velocity by up to wn |N| over the step
   // Eqs. (101)-(102) match production rates, i.e. the linear response
   //   of the moments to N; where wn N is not small against the thermal
   //   velocity, that response is not linear and the drift would distort
   //   the distribution, so the species keeps the ESFPM model this step
 
-  double wn = -tau*expm1(-dt/tau);
   double cth = sqrt(MAX(s.c2avg - (u[0]*u[0]+u[1]*u[1]+u[2]*u[2]),0.0));
   double nchi = 0.0, ngam = 0.0;
   for (int k = 0; k < 6; k++) nchi += ((k < 3) ? 1.0 : 2.0)*x[k]*x[k];
   for (int k = 0; k < 3; k++) ngam += x[6+k]*x[6+k];
   double amp = wn*(sqrt(nchi) + sqrt(ngam)*cth);
-  if (amp > NLMAX) return;
+  if (amp > NLMAX) {
+    if (!clip) return;
+    for (int k = 0; k < 9; k++) x[k] *= NLMAX/amp;
+  }
 
   for (int k = 0; k < 6; k++) s.chi[k] = x[k];
   for (int k = 0; k < 3; k++) s.gam[k] = x[6+k];
