@@ -647,24 +647,33 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
 
     // second-order energy exchange coefficients, Kim and Jun (2025b)
     //   Eqs. (18)-(21), (24)
+    // w = dt/(dt + 2 tau) is capped at 1/2, its value at dt = 2 tau:
+    //   for longer steps the trapezoidal rule moves a mode past
+    //   equilibrium, by up to twice its distance from it for dt >> tau,
+    //   so that it ends as far past it and oscillates without decaying;
+    //   with the cap, one mode alone with constant heat capacity ends a
+    //   step at most r/(2+r) of its distance past equilibrium,
+    //   r = c_v,mode / c_v,trn, and the deviation alternates in sign and
+    //   decays geometrically
     // c_v,vib(T_1) is the secant heat capacity of Kim and Jun (2025b)
     //   Eq. (20), with the auxiliary energy of Kim and Jun (2025b)
-    //   Eq. (21) as printed
+    //   Eq. (21) as printed, for the step dt/(2 tau_vib) = w/(1-w) of the
+    //   capped w and kept non-negative, so that c_v,vib stays bounded
 
     double cvtr = 1.5*boltz;
     double cvrot = 0.5*xirot*boltz;
     double cvvib = 0.0;
+    double wr = xirot ? MIN(dt/(dt+2.0*taurot),0.5) : 0.0;
+    double wv = vibflag ? MIN(dt/(dt+2.0*tauvib),0.5) : 0.0;
     if (vibflag) {
-      double evt = evib - dt/(2.0*tauvib)*(evib_eq - evib);
-      double tvt = (evt > 0.0) ?
-        tvib_from_level(evt/(boltz*thetav),thetav) : 0.0;
+      double evt = evib - wv/(1.0-wv)*(evib_eq - evib);
+      evt = MAX(evt,0.0);
+      double tvt = tvib_from_level(evt/(boltz*thetav),thetav);
       if (fabs(ttr - tvt) > SMALL*tsafe)
         cvvib = (evib_eq - evt) / (ttr - tvt);
       else cvvib = cv_vib(tsafe,thetav);
       if (cvvib < 0.0) cvvib = cv_vib(tsafe,thetav);
     }
-    double wr = xirot ? dt/(dt+2.0*taurot) : 0.0;
-    double wv = vibflag ? dt/(dt+2.0*tauvib) : 0.0;
     double ssum = cvtr + wr*cvrot + wv*cvvib;
     double gtr_rot = 2.0*wr*cvtr*cvrot/ssum;
     double gtr_vib = 2.0*wv*cvtr*cvvib/ssum;
@@ -682,8 +691,8 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
     for (int iter = 0; iter < 10; iter++) {
       double derot_i = derot, devib_i = devib;
       if (b2 > SMALL) {
-        if (erot + derot_i/b2 < 0.0) derot_i = 0.0;
-        if (evib + devib_i/b2 < 0.0) devib_i = 0.0;
+        if (erot + derot_i/b2 < 0.0) derot_i = -b2*erot;
+        if (evib + devib_i/b2 < 0.0) devib_i = -b2*evib;
         if (etr - (derot_i+devib_i)/b2 <= 0.0) derot_i = devib_i = 0.0;
       }
       double rt_rel = rt;
@@ -705,20 +714,28 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
     tau = r0*(1.0-nu);
   }
 
-  // relaxation energies e(T^rel) = e + de/b2, with the positivity
-  //   fix of Kim and Jun (2025a) Sec. V.E: a negative one drops that exchange
+  // relaxation energies e(T^rel) = e + de/b2 must not be negative,
+  //   Kim and Jun (2025a) Sec. V.E; instead of the removal of the exchange
+  //   proposed there, a negative internal one limits that exchange to
+  //   -b2 e, for which e(T^rel) = 0, since the removal would stop a hot
+  //   mode from relaxing while its step exceeds b2 e (the first-order
+  //   scheme already removes it there); a negative translational one
+  //   drops both exchanges
+  // so no more than about b2 of a mode's energy is exchanged per step;
+  //   for dt >> tau_c the USP alpha tends to -1 and b2 to 0, and the
+  //   relaxation is slower than the Landau-Teller rate
 
   if (b2 > SMALL) {
-    if (erot + derot/b2 < 0.0) derot = 0.0;
-    if (evib + devib/b2 < 0.0) devib = 0.0;
+    if (erot + derot/b2 < 0.0) derot = -b2*erot;
+    if (evib + devib/b2 < 0.0) devib = -b2*evib;
     if (etr - (derot+devib)/b2 <= 0.0) derot = devib = 0.0;
   } else derot = devib = 0.0;
 
   double etr_rel = etr, erot_rel = erot, evib_rel = evib;
   if (b2 > SMALL) {
     etr_rel = etr - (derot+devib)/b2;
-    erot_rel = erot + derot/b2;
-    evib_rel = evib + devib/b2;
+    erot_rel = MAX(erot + derot/b2,0.0);       // MAX: roundoff of -b2 e
+    evib_rel = MAX(evib + devib/b2,0.0);
   }
   double rt_rel = etr_rel / (1.5*mass);
 

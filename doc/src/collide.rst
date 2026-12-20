@@ -267,6 +267,15 @@ is the default, the unified stochastic particle scheme of `(Kim25b)
 <#Kim25b>`_ is used, which is second-order accurate in time, so that
 the viscosity, heat conductivity and relaxation rates do not depend on
 the timestep, and the vibrational levels are advanced by tau-leaping.
+For timesteps above twice the rotational or vibrational relaxation
+time, the energy exchange of that mode is that of a timestep of twice
+the relaxation time, so that the mode ends a timestep past
+equilibrium by at most a quarter of its distance from it for the
+rotation of a diatomic gas, instead of by up to its full distance.
+For timesteps much longer than the mean collision time, the energy
+exchanged per timestep is limited to the relaxed fraction of the
+velocity update, which tends to zero, so that the internal modes
+relax more slowly than at the Landau-Teller rates.
 For timesteps at which the tau-leaping de-excitation probability would
 exceed 1, the vibrational levels follow the exact solution of the
 master equation over the same relaxation instead, or are sampled from
