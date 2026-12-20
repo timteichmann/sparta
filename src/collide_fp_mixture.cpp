@@ -18,6 +18,8 @@
 
    Kim and Jun (2025a), doi:10.1063/5.0258301:
      S. Kim, E. Jun, Phys. Fluids 37, 036111 (2025)
+   Kim and Jun (2024a), Kim and Jun (2024b) and Kim and Jun (2025b),
+     doi:10.48550/arXiv.2506.23142: see collide_fp.cpp
    Hepp et al. (2020a), doi:10.1063/5.0017289:
      C. Hepp, M. Grabe, K. Hannemann, AIP Advances 10, 085219 (2020),
      and its supplementary material
@@ -52,6 +54,7 @@ using namespace MathConst;
 
 enum{NONE,DISCRETE,SMOOTH};            // several files
 enum{FPM,ESFPM,ESFPMPLUS};             // same as collide_fp.cpp
+enum{FIRST,USP};                       // same as collide_fp.cpp
 
 #define SMALL 1.0e-12
 #define BIG 1.0e300
@@ -277,15 +280,17 @@ void CollideFP::mix_update(int icell, int np)
 void CollideFP::mix_coeffs(int icell)
 {
   mix_production();
+  if (scheme == USP) mix_stress_trap();
 
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
     if (s.np == 0) continue;
     switch (model) {
     case ESFPM:
-      mix_coeffs_es(s);
+      if (scheme == USP) mix_coeffs_usp(s);
+      else mix_coeffs_es(s);
       break;
-    case ESFPMPLUS:
+    case ESFPMPLUS:          // scheme first only, see init()
       mix_coeffs_es(s);
       if (s.np >= NLMIN) mix_nonlinear(s);
       break;
@@ -320,6 +325,16 @@ void CollideFP::mix_pack(int icell)
     }
     b[MS_C2] = s.c2avg;
     b[MS_TAU] = s.tau;
+    if (scheme == USP) {
+      b[MS_A] = s.alpha;
+      b[MS_B] = sqrt(MAX(s.b2,0.0));
+      b[MS_FN] = 0.0;
+    } else {
+      double dt = update->dt;
+      b[MS_A] = exp(-dt/s.tau);
+      b[MS_B] = sqrt(-expm1(-2.0*dt/s.tau));
+      b[MS_FN] = -expm1(-dt/s.tau)*s.tau;
+    }
     for (int k = 0; k < 6; k++) b[MS_CHOL+k] = s.chol[k];
     b[MS_KTROT] = s.ktrot;
     b[MS_QVIB] = s.qvib;
@@ -366,7 +381,7 @@ void CollideFP::mix_step(int icell, int np)
      the step
    sets per species: taurot, tauvib, crot, cvib, trot, tvib, wr, wv,
      derot, dlev, prandtl, beta0, sumnu, tau0, kheat, psig, smix, pheat,
-     tdiff, unew, kvel, dte, ptrmix, qint, ptr
+     tdiff, unew, kvel, dte, ptrmix, dthat, qstep, qint, ptr, and smat
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_production()
@@ -515,8 +530,8 @@ void CollideFP::mix_production()
   // Q, Kim and Jun (2025a) Eq. (43): internal energy released over the step,
   //   -sint, shared equally per volume by the species present in the cell,
   //   so a trace species takes a large temperature change, which the
-  //   positivity fix of mix_coeffs_es() and the correction of mix_correct()
-  //   bound
+  //   positivity fixes of mix_coeffs_es() and mix_coeffs_usp() and the
+  //   correction of mix_correct() bound
   // qint = Q / dte, the rate of the exchange step dte below, replaces
   //   Q of Kim and Jun (2025a) Eqs. (48), (74), so that it matches the actual
   //   change; it agrees with Eq. (43) to first order in dt
@@ -525,7 +540,8 @@ void CollideFP::mix_production()
 
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
-    for (int b = 0; b < nmix; b++) fric[a][b] = texch[a][b] = 0.0;
+    for (int b = 0; b < nmix; b++)
+      fric[a][b] = texch[a][b] = smat[a][b] = 0.0;
     s.kheat[0] = s.kheat[1] = s.kheat[2] = 0.0;
     s.tdiff = 0.0;
     if (s.np == 0) continue;
@@ -619,6 +635,11 @@ void CollideFP::mix_production()
         smix[k] += nu*sm;
         psig[k] -= nu*(s.sig[k] + sm);
       }
+      smat[a][a] += nu*(1.0 + 0.5*(kap-1.0) +
+                        kap*(5.0/6.0*h1*mr1 + h3/3.0) -
+                        kap*eg/(4.0*muf)*dth);
+      smat[a][b] -= nu*rr*(0.5*(kap-1.0) + kap*h3/3.0 +
+                           kap*eg/(4.0*muf)*dth);
 
       for (int i = 0; i < 3; i++)
         pheat[i] -= nu *
@@ -649,21 +670,36 @@ void CollideFP::mix_production()
   //   in dt, and conserves momentum since rho_a fric(ab) is symmetric
   // K = (u^(n+1) - u^)/dt replaces P(C^_i)/rho of Kim and Jun (2025a) Eq. (70)
   //   in the coefficients below, so that they match the actual change
+  // scheme usp: the friction term is taken at the weight theta of the new
+  //   time and 1 - theta of the old, theta = 1/2 (trapezoidal rule), so
+  //   that the diffusion velocities relax at second order in dt as the
+  //   stresses do; theta = max(1/2, 1 - 1/(dt lmax)) keeps the decay per
+  //   step of each mode, (1 - (1-theta) dt l)/(1 + theta dt l), from
+  //   becoming negative, lmax a bound of the largest rate, as the weight
+  //   w <= 1/2 of the internal exchange above; this is
+  //   SPARTA's extension of the USP scheme of Kim and Jun (2025b) to
+  //   mixtures
 
+  double dtf = dt;
+  if (scheme == USP) dtf = theta_trap(fric,dt)*dt;
   for (int a = 0; a < nmix; a++) {
     for (int b = 0; b < nmix; b++) {
       double v = 0.0;
       if (a == b) {
         v = 1.0;
         for (int c = 0; c < nmix; c++)
-          if (c != a) v += dt*fric[a][c];
-      } else v = -dt*fric[a][b];
+          if (c != a) v += dtf*fric[a][c];
+      } else v = -dtf*fric[a][b];
       fricmat[a*nmix+b] = v;
     }
   }
   for (int i = 0; i < 3; i++) {
-    for (int a = 0; a < nmix; a++)
+    for (int a = 0; a < nmix; a++) {
       fricrhs[a] = msp[a].r1[i] + dt*msp[a].kheat[i];
+      if (scheme == USP)
+        for (int b = 0; b < nmix; b++)
+          fricrhs[a] -= (dt-dtf)*fric[a][b]*(msp[a].r1[i] - msp[b].r1[i]);
+    }
     for (int k = 0; k < nmix*nmix; k++) fricwork[k] = fricmat[k];
     if (!solve_linear(nmix,fricwork,fricrhs,fricsol))
       for (int a = 0; a < nmix; a++) fricsol[a] = msp[a].r1[i];
@@ -685,21 +721,31 @@ void CollideFP::mix_production()
   // ptrmix = 3 rho R (T^(n+1) - T^)/dte replaces the exchange part of
   //   Kim and Jun (2025a) Eq. (48) in T~_mix and in ESFPM+, so that they match
   //   the actual change; it agrees with Eq. (48) to first order in dt
+  // scheme usp: dte = dt and the exchange is taken at the weight theta of
+  //   the new time, as the friction above
 
+  double thx = (scheme == USP) ? theta_trap(texch,dt) : 1.0;
   for (int a = 0; a < nmix; a++) {
     double dte = 0.0;
-    if (msp[a].np) dte = -0.5*msp[a].tau0*expm1(-2.0*dt/msp[a].tau0);
+    if (msp[a].np) {
+      if (scheme == USP) dte = dt;
+      else dte = -0.5*msp[a].tau0*expm1(-2.0*dt/msp[a].tau0);
+    }
     msp[a].dte = dte;
+    double dtx = thx*dte;
     for (int b = 0; b < nmix; b++) {
       double v = 0.0;
       if (a == b) {
         v = 1.0;
         for (int c = 0; c < nmix; c++)
-          if (c != a) v += dte*texch[a][c];
-      } else v = -dte*texch[a][b];
+          if (c != a) v += dtx*texch[a][c];
+      } else v = -dtx*texch[a][b];
       fricwork[a*nmix+b] = v;
     }
     fricrhs[a] = msp[a].that + dte*msp[a].tdiff;
+    if (scheme == USP)
+      for (int b = 0; b < nmix; b++)
+        fricrhs[a] -= (dte-dtx)*texch[a][b]*(msp[a].that - msp[b].that);
   }
   if (!solve_linear(nmix,fricwork,fricrhs,fricsol))
     for (int a = 0; a < nmix; a++) fricsol[a] = msp[a].that;
@@ -707,9 +753,34 @@ void CollideFP::mix_production()
     MixSpecies &s = msp[a];
     if (s.np == 0) continue;
     s.ptrmix = 3.0*s.rho*s.rgas*(fricsol[a] - s.that)/s.dte;
+    s.dthat = fricsol[a] - s.that;
+    s.qstep = qstep;
     s.qint = qstep/s.dte;
     s.ptr = s.ptrmix + 2.0*s.qint;
   }
+}
+
+/* ----------------------------------------------------------------------
+   implicit weight theta = max(1/2, 1 - 1/(dt lmax)) of the exchange
+     dx_a/dt = -sum_b R(ab) (x_a - x_b) over step DT for scheme usp
+   lmax bounds the largest rate: R(ab) n_a or rho_a is symmetric, so the
+     rates are the eigenvalues of the symmetric matrix with diagonal
+     sum_b R(ab) and off-diagonal -sqrt(R(ab) R(ba)), and Gershgorin's
+     theorem bounds them by max_a sum_b [R(ab) + sqrt(R(ab) R(ba))]
+------------------------------------------------------------------------- */
+
+double CollideFP::theta_trap(double **rate, double dt)
+{
+  double lmax = 0.0;
+  for (int a = 0; a < nmix; a++) {
+    if (msp[a].np == 0) continue;
+    double row = 0.0;
+    for (int b = 0; b < nmix; b++)
+      if (b != a) row += rate[a][b] + sqrt(MAX(rate[a][b]*rate[b][a],0.0));
+    lmax = MAX(lmax,row);
+  }
+  if (dt*lmax <= 2.0) return 0.5;
+  return 1.0 - 1.0/(dt*lmax);
 }
 
 /* ----------------------------------------------------------------------
@@ -777,6 +848,195 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
     s.chol[1] = s.chol[3] = s.chol[4] = 0.0;
   }
 
+  mix_internal(s,-expm1(-2.0*dt/s.tau));
+  s.nlflag = 0;
+}
+
+/* ----------------------------------------------------------------------
+   shear stress of all species after the step for scheme usp, sigtrap:
+     the trapezoidal rule for the production terms of Kim and Jun (2025a)
+     Eq. (85) at beta = beta0, in which its K u^ terms cancel with those
+     of sigma~_mix of Eq. (75), so that it is psig of Eq. (49), linear in
+     the stresses sigma^ about vmix of all species:
+       d sigma^_a/dt = -sum_b smat(ab) sigma^_b
+       (1 + dt/2 smat) sigma^' = (1 - dt/2 smat) sigma^
+   SPARTA's own extension of Kim and Jun (2025b) Sec. 3.1, see
+     mix_coeffs_usp()
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_stress_trap()
+{
+  double hdt = 0.5*update->dt;
+  for (int a = 0; a < nmix; a++)
+    for (int b = 0; b < nmix; b++) {
+      double v = (a == b) ? 1.0 : 0.0;
+      if (msp[a].np && msp[b].np) v += hdt*smat[a][b];
+      fricmat[a*nmix+b] = v;
+    }
+  for (int k = 0; k < 6; k++) {
+    for (int a = 0; a < nmix; a++) {
+      double r = 0.0;
+      if (msp[a].np) {
+        r = msp[a].sig[k];
+        for (int b = 0; b < nmix; b++)
+          if (msp[b].np) r -= hdt*smat[a][b]*msp[b].sig[k];
+      }
+      fricrhs[a] = r;
+    }
+    for (int m = 0; m < nmix*nmix; m++) fricwork[m] = fricmat[m];
+    if (!solve_linear(nmix,fricwork,fricrhs,fricsol))
+      for (int a = 0; a < nmix; a++) fricsol[a] = msp[a].sig[k];
+    for (int a = 0; a < nmix; a++) msp[a].sigtrap[k] = fricsol[a];
+  }
+}
+
+/* ----------------------------------------------------------------------
+   ESFPM coefficients of species S for scheme usp, from the production
+     terms and the exchange of mix_production() and sigtrap of
+     mix_stress_trap()
+   sets ttil, beta, alpha, b2, tau, lam, chol, ktrot, erotexp, qvib,
+     levexp and nlflag = 0
+   this extension of the USP scheme of Kim and Jun (2025b) Sec. 3.1 to the
+     ESFPM mixture model of Kim and Jun (2025a) is SPARTA's own:
+   - the thermal velocity decays per step by alpha, Kim and Jun (2025b)
+     Eq. (15) with 2 mu/p replaced by r0 = 2/sum_b nu(ab), so that the
+     heat flux decays by alpha^3 = (r0 - Pr dt)/(r0 + Pr dt), the
+     trapezoidal rule for the rate Pr sum_b nu(ab) of Kim and Jun (2025a)
+     Eq. (95); the exchange parts of Eq. (50) stay as in the ESFPM model
+   - the update sigma^' = alpha^2 (sigma^ - rho u^u^) + b2 rho lam
+     + rho u^'u^', b2 = 1 - alpha^2, u^' = unew, gives sigma^' = sigtrap
+     for the traceless part of rho lam
+       beta sigma^ - rho u^u^ + (1 - beta) S,
+       S = (sigtrap - rr sigma^ + rho (u^u^ - u^'u^'))/(1 - rr),
+       beta = (rr - alpha^2)/b2, Kim and Jun (2025b) Eq. (16),
+       rr = (r0 - dt)/(r0 + dt)
+     which is Kim and Jun (2025a) Eq. (72) for beta = beta0 and dt -> 0;
+     for a single species sigtrap = rr sigma^
+   - temperature: T~ = T_tr + dT/b2, dT the change of T_tr from the
+     exchange between species, the internal energy release Q and the
+     diffusion velocity over the step
+   if T~ < 0 or rho lam is not positive definite, alpha^2 is lowered,
+     see below
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_coeffs_usp(MixSpecies &s)
+{
+  double dt = update->dt;
+  double prandtl = s.prandtl;
+
+  // alpha and beta, Kim and Jun (2025b) Eqs. (15)-(16)
+
+  double r0 = 2.0/s.sumnu;
+  double rr = (r0-dt)/(r0+dt);
+  double alpha = cbrt((r0-prandtl*dt)/(r0+prandtl*dt));
+  double b2 = 1.0 - alpha*alpha;
+  double beta = 0.0;
+
+  // change of the temperature over the step: exchange between species,
+  //   internal energy release, diffusion velocity
+
+  double u2 = s.r1[0]*s.r1[0] + s.r1[1]*s.r1[1] + s.r1[2]*s.r1[2];
+  double un2 = s.unew[0]*s.unew[0] + s.unew[1]*s.unew[1] +
+    s.unew[2]*s.unew[2];
+  double dtemp = s.dthat - (un2-u2)/(3.0*s.rgas) +
+    2.0*s.qstep/(3.0*s.rho*s.rgas);
+
+  // traceless parts of rho lam - R T~ rho delta = beta*A + B, with
+  //   A = sigma^ - S, B = -rho u^u^ + S
+
+  double ta[6],tb[6];
+  for (int i = 0; i < 3; i++)
+    for (int j = i; j < 3; j++) {
+      int k = SYM[i][j];
+      double d = (i == j) ? 1.0 : 0.0;
+      double uu = s.r1[i]*s.r1[j] - d*u2/3.0;
+      double nn = s.unew[i]*s.unew[j] - d*un2/3.0;
+      double sk = (s.sigtrap[k] - rr*s.sig[k] + s.rho*(uu-nn))/(1.0-rr);
+      ta[k] = s.sig[k] - sk;
+      tb[k] = -s.rho*uu + sk;
+    }
+
+  // positivity: if alpha^2 of Kim and Jun (2025b) Eq. (15) fails, the
+  //   largest alpha^2 below it that succeeds, by bisection; lowering
+  //   alpha^2 at fixed rr raises beta, as in Kim and Jun (2025b) Sec. 3.1.2,
+  //   and also b2, so that it covers a temperature decrease dT below
+  //   -b2 T_tr, which the velocity update cannot give otherwise; the
+  //   sign of alpha is the one whose heat flux decay is closer to that
+  //   of the Prandtl number, Kim and Jun (2025b) Eqs. (29)-(31)
+  // alpha = 0 samples the state after the step itself, which succeeds
+  //   unless that state is unphysical; then the diffusion is isotropic
+  //   with T~ = max(T_tr + dT, 0) and the stress is not kept
+
+  double a20 = alpha*alpha;
+  if (b2 <= SMALL) {
+    a20 = 1.0 - SMALL;
+    alpha = (alpha < 0.0) ? -sqrt(a20) : sqrt(a20);
+  }
+  if (!usp_trial(s,rr,dtemp,ta,tb,b2,beta,a20)) {
+    if (usp_trial(s,rr,dtemp,ta,tb,b2,beta,0.0)) {
+      double lo = 0.0, hi = a20;
+      for (int ib = 0; ib < 20; ib++) {
+        double mid = 0.5*(lo+hi);
+        if (usp_trial(s,rr,dtemp,ta,tb,b2,beta,mid)) lo = mid;
+        else hi = mid;
+      }
+      usp_trial(s,rr,dtemp,ta,tb,b2,beta,lo);
+      double a1 = sqrt(lo), a2 = -a1;
+      double pr1 = r0*(1.0-a1*a1*a1) / (dt*(1.0+a1*a1*a1));
+      double pr2 = r0*(1.0-a2*a2*a2) / (dt*(1.0+a2*a2*a2));
+      alpha = (fabs(pr1-prandtl) <= fabs(pr2-prandtl)) ? a1 : a2;
+    } else {
+      alpha = 0.0;
+      b2 = 1.0;
+      beta = rr;
+      s.ttil = MAX(s.ttr + dtemp,0.0);
+      double rt = s.rgas*s.ttil;
+      s.lam[0] = s.lam[1] = s.lam[2] = rt;
+      s.lam[3] = s.lam[4] = s.lam[5] = 0.0;
+      s.chol[0] = s.chol[2] = s.chol[5] = sqrt(rt);
+      s.chol[1] = s.chol[3] = s.chol[4] = 0.0;
+    }
+  }
+
+  s.beta = beta;
+  s.alpha = alpha;
+  s.b2 = b2;
+  s.tau = r0*(1.0-beta);
+
+  mix_internal(s,b2);
+  s.nlflag = 0;
+}
+
+/* ----------------------------------------------------------------------
+   trial of mix_coeffs_usp() for alpha^2 = A2 of species S: sets B2 =
+     1 - A2, BETA = (RR - A2)/B2, ttil = T_tr + DTEMP/B2, lam = R T~ delta
+     + (BETA*TA + TB)/rho and chol
+   returns 1 if T~ >= 0 and lam is positive definite, else 0
+------------------------------------------------------------------------- */
+
+int CollideFP::usp_trial(MixSpecies &s, double rr, double dtemp,
+                         double *ta, double *tb, double &b2, double &beta,
+                         double a2)
+{
+  b2 = 1.0 - a2;
+  beta = (rr - a2)/b2;
+  s.ttil = s.ttr + dtemp/b2;
+  if (s.ttil < 0.0) return 0;
+  double rt = s.rgas*s.ttil;
+  for (int k = 0; k < 6; k++) s.lam[k] = (beta*ta[k] + tb[k])/s.rho;
+  for (int k = 0; k < 3; k++) s.lam[k] += rt;
+  return cholesky3(s.lam,s.chol);
+}
+
+/* ----------------------------------------------------------------------
+   internal relaxation of species S over the step: k T~_rot, q_vib and
+     the expected means erotexp, levexp from the exchange derot, dlev of
+     mix_production(), for an update that relaxes the means by the
+     fraction B2 of their distance from the relaxation values
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_internal(MixSpecies &s, double b2)
+{
   // internal relaxation temperatures e(T^rel) = e + de/b2, so that the
   //   relaxation of the Milstein and Gillespie updates over the step moves
   //   the mean by the exchange de of mix_production(), as Kim and Jun (2025b)
@@ -789,7 +1049,6 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
   // expected means after the step e + de, in place of Kim and Jun (2025a)
   //   Eqs. (111)-(112), (114)-(115)
 
-  double b2 = -expm1(-2.0*dt/s.tau);
   s.ktrot = 0.0;
   s.erotexp = s.erot;
   if (s.xirot) {
@@ -812,15 +1071,13 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
     s.qvib = lrel/(1.0+lrel);
     s.levexp = s.lev + dl;
   }
-
-  s.nlflag = 0;
 }
 
 /* ----------------------------------------------------------------------
    stochastic update of all particles of cell Icell with the coefficients
      of each species in mcoef, Kim and Jun (2025a) Sec. V.A
-   drift towards vmix + unew, diffusion with chol and relaxation time
-     tau, and the nonlinear drift chi, gam if set
+   drift towards vmix + unew, diffusion with chol, decay factors a, b, fn
+     and the nonlinear drift chi, gam if set
    with random interpolation, a particle uses the coefficients of its
      species in the cell containing its pseudo-moved position, as
      Kim and Jun (2024b) Eqs. (20)-(21) do for a single species, and
@@ -854,20 +1111,10 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
     double kthetav = boltz*s.thetav;
     int boff = MH_N + MS_N*a;
 
-    // decay factors of the own cell
-
-    double tauown = cown[boff+MS_TAU];
-    double eaown = exp(-dt/tauown);
-    double ebown = sqrt(-expm1(-2.0*dt/tauown));
-    double fnown = -expm1(-dt/tauown)*tauown;
-
     // with interpolation: minimum # of particles of the species in the
-    //   cell whose coefficients are used, and the decay factors of the
-    //   last such cell
+    //   cell whose coefficients are used
 
     double npmin = MAX(2,MIN(nmin,s.np));
-    int jlast = -1;
-    double eaj = 0.0, ebj = 0.0, fnj = 0.0;
 
     for (int n = 0; n < s.np; n++) {
       int m = s.first + n;
@@ -885,31 +1132,21 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
       // coefficients of the own or the interpolation cell
 
       double *c = cown;
-      double ea = eaown, eb = ebown, fn = fnown;
       if (interp) {
         int jcell = target_cell(icell,p->x);
         if (jcell >= 0 && jcell != icell && coefvalid[jcell] &&
-            mcoef[jcell][boff+MS_NP] >= npmin) {
-          c = mcoef[jcell];
-          if (jcell != jlast) {
-            double tau = c[boff+MS_TAU];
-            eaj = exp(-dt/tau);
-            ebj = sqrt(-expm1(-2.0*dt/tau));
-            fnj = -expm1(-dt/tau)*tau;
-            jlast = jcell;
-          }
-          ea = eaj;
-          eb = ebj;
-          fn = fnj;
-        }
+            mcoef[jcell][boff+MS_NP] >= npmin) c = mcoef[jcell];
       }
       double *b = &c[boff];
+      double ea = b[MS_A], eb = b[MS_B], fn = b[MS_FN];
       double *vm = &c[MH_VX];
       double *r1 = &b[MS_R1];
       double *unew = &b[MS_UNEW];
       double ch[3] = {v[0]-vm[0], v[1]-vm[1], v[2]-vm[2]};
 
-      // velocity, Hepp's scheme, Kim and Jun (2025a) Eq. (108)
+      // velocity, Hepp's scheme, Kim and Jun (2025a) Eq. (108), or for
+      //   scheme usp Kim and Jun (2025b) Eq. (14) with the alpha of
+      //   mix_coeffs_usp()
       // nonlinear drift N_i of Kim and Jun (2025a) Eq. (99) at the old
       //   velocity
 
@@ -944,10 +1181,14 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
       }
 
       // vibrational level, Gillespie's direct method, Kim and Jun (2025a)
-      //   Sec. V.A with the rates of Kim and Jun (2025a) Eqs. (69), (82)
+      //   Sec. V.A with the rates of Kim and Jun (2025a) Eqs. (69), (82),
+      //   or for scheme usp the tau-leaping of a single species
 
       if (s.vibflag) {
-        int lev = vib_ssa(lev_old[m],b[MS_QVIB],b[MS_TAU],dt);
+        int lev;
+        if (scheme == USP)
+          lev = vib_tauleap(lev_old[m],b[MS_QVIB],eb*eb,b[MS_TAU]);
+        else lev = vib_ssa(lev_old[m],b[MS_QVIB],b[MS_TAU],dt);
         p->evib = lev*kthetav;
         if (vibmode) vibmode[fplist[m]][0] = lev;
       }

@@ -54,7 +54,7 @@ using namespace MathConst;
 enum{NONE,DISCRETE,SMOOTH};            // several files
 enum{CONSTANT,VARIABLE};               // same as CollideVSS
 enum{PERIODIC,OUTFLOW,REFLECT,SURFACE,AXISYM};  // same as Domain
-enum{FIRST,USP};
+enum{FIRST,USP};                       // same as collide_fp_mixture.cpp
 enum{FPM,ESFPM,ESFPMPLUS};             // same as collide_fp_mixture.cpp
 
 // layout of the per-cell coefficient vector
@@ -182,7 +182,7 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
   nmix = 0;
   msp = NULL;
   nupair = NULL;
-  fric = texch = NULL;
+  fric = texch = smat = NULL;
   fricmat = fricwork = fricrhs = fricsol = NULL;
 
   irregular = NULL;
@@ -215,6 +215,7 @@ CollideFP::~CollideFP()
   memory->destroy(nupair);
   memory->destroy(fric);
   memory->destroy(texch);
+  memory->destroy(smat);
   memory->destroy(fricmat);
   memory->destroy(fricwork);
   memory->destroy(fricrhs);
@@ -250,7 +251,7 @@ void CollideFP::init()
   // kinetic model: FPM of Kim and Jun (2024a) for a single species by default,
   //   ESFPM of Kim and Jun (2025a) for several species
   // the mixture models use the first-order time integration of
-  //   Kim and Jun (2025a) Sec. V.A
+  //   Kim and Jun (2025a) Sec. V.A by default
 
   if (!model_set) model = (mixture->nspecies > 1) ? ESFPM : FPM;
   int mixmodel = (model == ESFPM || model == ESFPMPLUS);
@@ -260,14 +261,19 @@ void CollideFP::init()
   if (mixture->nspecies == 1 && mixmodel)
     error->all(FLERR,"Collide fp mixture model used with a single species");
 
-  if (mixture->nspecies > 1 && scheme_set && scheme == USP)
-    error->all(FLERR,"Collide fp scheme usp requires a single species");
+  // default scheme: usp for a single species, first for a mixture
+
+  if (!scheme_set) scheme = (mixture->nspecies > 1) ? FIRST : USP;
+  if (model == ESFPMPLUS && scheme == USP)
+    error->all(FLERR,"Collide fp scheme usp requires model esfpm "
+               "for several species");
 
   if (mixture->nspecies != nmix) {
     delete [] msp;
     memory->destroy(nupair);
     memory->destroy(fric);
     memory->destroy(texch);
+    memory->destroy(smat);
     memory->destroy(fricmat);
     memory->destroy(fricwork);
     memory->destroy(fricrhs);
@@ -277,6 +283,7 @@ void CollideFP::init()
     memory->create(nupair,nmix,nmix,"collide:nupair");
     memory->create(fric,nmix,nmix,"collide:fric");
     memory->create(texch,nmix,nmix,"collide:texch");
+    memory->create(smat,nmix,nmix,"collide:smat");
     memory->create(fricmat,nmix*nmix,"collide:fricmat");
     memory->create(fricwork,nmix*nmix,"collide:fricwork");
     memory->create(fricrhs,nmix,"collide:fricrhs");
@@ -895,28 +902,10 @@ void CollideFP::fp_update_cell(int icell, int np)
 
       } else {
 
-        // tau-leaping of Kim and Jun (2025b) Eq. (25): negative binomial
-        //   excitations, binomial de-excitations, both with the relaxed
+        // tau-leaping of Kim and Jun (2025b) Eq. (25) with the relaxed
         //   fraction b^2 = 1 - alpha^2 of the step
-        // its de-excitation probability b^2/(1-q) exceeds 1 for large
-        //   steps, which Kim and Jun (2025b) does not cover; there the master
-        //   equation of Kim and Jun (2024a) Eqs. (19)-(21) is solved exactly
-        //   by Kim and Jun (2024a) Eq. (108) over the time t whose mean
-        //   relaxation 1 - exp(-2t/tau) equals b^2, and for b^2 = 1 the level
-        //   is sampled from its equilibrium distribution P(n) = (1-q) q^n
 
-        double b2 = b*b;
-        if (b2 < 1.0-q) {
-          double pup = 1.0/(1.0 + q/(1.0-q)*b2);
-          double pdn = b2/(1.0-q);
-          int nup = (q > 0.0) ? sample_negbinomial(lev+1,pup) : 0;
-          int ndn = sample_binomial(lev,pdn);
-          lev += nup - ndn;
-        } else if (b2 < 1.0-SMALL) {
-          lev = vib_ssa(lev,q,c[C_TAU],-0.5*c[C_TAU]*log1p(-b2));
-        } else {
-          lev = (q > 0.0) ? sample_negbinomial(1,1.0-q) : 0;
-        }
+        lev = vib_tauleap(lev,q,b*b,c[C_TAU]);
       }
 
       p->evib = lev*kthetav;
@@ -1267,6 +1256,33 @@ int CollideFP::vib_ssa(int lev, double q, double tau, double t)
     else lev--;
   }
   return lev;
+}
+
+/* ----------------------------------------------------------------------
+   new vibrational level from level LEV with equilibrium ratio Q over a
+     step that relaxes the mean by the fraction B2, TAU the relaxation
+     time of the master equation
+   tau-leaping of Kim and Jun (2025b) Eq. (25): negative binomial
+     excitations, binomial de-excitations, both with the fraction B2
+   its de-excitation probability B2/(1-Q) exceeds 1 for large steps,
+     which Kim and Jun (2025b) does not cover; there the master equation
+     of Kim and Jun (2024a) Eqs. (19)-(21) is solved exactly by Kim and
+     Jun (2024a) Eq. (108) over the time t whose mean relaxation
+     1 - exp(-2t/TAU) equals B2, and for B2 = 1 the level is sampled
+     from its equilibrium distribution P(n) = (1-Q) Q^n
+------------------------------------------------------------------------- */
+
+int CollideFP::vib_tauleap(int lev, double q, double b2, double tau)
+{
+  if (b2 < 1.0-q) {
+    double pup = 1.0/(1.0 + q/(1.0-q)*b2);
+    double pdn = b2/(1.0-q);
+    int nup = (q > 0.0) ? sample_negbinomial(lev+1,pup) : 0;
+    int ndn = sample_binomial(lev,pdn);
+    return lev + nup - ndn;
+  }
+  if (b2 < 1.0-SMALL) return vib_ssa(lev,q,tau,-0.5*tau*log1p(-b2));
+  return (q > 0.0) ? sample_negbinomial(1,1.0-q) : 0;
 }
 
 /* ----------------------------------------------------------------------

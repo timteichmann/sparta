@@ -40,11 +40,13 @@ namespace SPARTA_NS {
 //     cell in mcoef with mix_pack(); mix_step() then calls mix_advance(),
 //     which reads only mcoef, and mix_correct()
 //   mix_production() also sets the ES parameters beta0 and tau0 of
-//     Kim and Jun (2025a), which set the step of the temperature exchange; a
-//     model with another relaxation time changes them there
-//   the model function sets per species tau, chol, ktrot, qvib,
-//     erotexp, levexp and nlflag, and chi and gam if nlflag = 1,
-//     which mix_pack() stores
+//     Kim and Jun (2025a), which set the step of the temperature
+//     exchange of scheme FIRST; a model with another relaxation time
+//     changes them there
+//   the model function (for scheme USP mix_coeffs_usp(), called after
+//     mix_stress_trap()) sets per species tau, chol, ktrot, qvib,
+//     erotexp, levexp and nlflag, and chi and gam if nlflag = 1, and
+//     for scheme USP alpha and b2, which mix_pack() stores
 // a new model adds an enum value in both .cpp files, its keyword in
 //   the constructor, its class (single species or mixture) in init(),
 //   and its case in cell_coeffs() or mix_coeffs()
@@ -112,6 +114,9 @@ class CollideFP : public CollideVSS {
     double trot,tvib;           // internal temperatures
     double wr,wv;               // dt / (dt + 2 tau_rot), ... tau_vib
     double derot,dlev;          // internal exchange over the step
+    double dthat,qstep;         // exchange change of T^, energy release
+    double sigtrap[6];          // trapezoidal stress after the step, usp
+    double alpha,b2;            // USP decay factor, 1 - alpha^2
     double qint;                // internal energy release per volume,
                                 //   as a rate over dte
     double prandtl;             // Prandtl number
@@ -148,6 +153,8 @@ class CollideFP : public CollideVSS {
        MS_UNEW,MS_UNEWY,MS_UNEWZ,  // u^_i after the step
        MS_C2,                   // <C^2>
        MS_TAU,                  // relaxation time
+       MS_A,MS_B,               // decay factor a of C^ - u^, b = sqrt(1-a^2)
+       MS_FN,                   // weight of the nonlinear drift
        MS_CHOL,                 // Cholesky factor of tau D_ij, 6 entries
        MS_KTROT=MS_CHOL+6,      // k T~_rot
        MS_QVIB,                 // exp(-theta_vib / T~_vib)
@@ -161,6 +168,7 @@ class CollideFP : public CollideVSS {
   double **nupair;              // collision frequencies nu(ab)
   double **fric;                // friction coefficients of P(C^_i)
   double **texch;               // temperature exchange coefficients
+  double **smat;                // stress production psig_a = -smat(ab) sig_b
   double *fricmat,*fricwork;    // implicit friction matrix and copy
   double *fricrhs,*fricsol;     // its right-hand side and solution
   double vmix[3];               // mixture velocity of the cell
@@ -175,6 +183,12 @@ class CollideFP : public CollideVSS {
   void mix_update(int, int);
   void mix_production();
   void mix_coeffs_es(MixSpecies &);
+  void mix_coeffs_usp(MixSpecies &);
+  void mix_internal(MixSpecies &, double);
+  double theta_trap(double **, double);
+  void mix_stress_trap();
+  int usp_trial(MixSpecies &, double, double, double *, double *,
+                double &, double &, double);
   void mix_nonlinear(MixSpecies &);
   void mix_advance(int, int, double *);
   void mix_correct(int, double *);
@@ -221,6 +235,7 @@ class CollideFP : public CollideVSS {
   double tvib_from_level(double, double);
   double cv_vib(double, double);
   int vib_ssa(int, double, double, double);
+  int vib_tauleap(int, double, double, double);
   int sample_binomial(int, double);
   int sample_negbinomial(int, double);
   int cholesky3(double *, double *);
@@ -239,10 +254,10 @@ E: Illegal collide command
 Self-explanatory.  Check the input script syntax and compare to the
 documentation for the command.
 
-E: Collide fp scheme usp requires a single species
+E: Collide fp scheme usp requires model esfpm for several species
 
-The mixture model uses the first-order time integration of its
-reference.
+The second-order scheme of the mixture model does not support the
+nonlinear drift of the esfpm+ model.
 
 E: Collide fp single-species model used with several species
 

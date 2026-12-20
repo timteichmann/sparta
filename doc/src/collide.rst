@@ -263,10 +263,11 @@ momentum and total energy are conserved exactly and the rotational and
 vibrational energies take their expected values `(Kim24a) <#Kim24a>`_.
 
 The *scheme* keyword selects the time integration.  For *usp*, which
-is the default, the unified stochastic particle scheme of `(Kim25b)
-<#Kim25b>`_ is used, which is second-order accurate in time, so that
-the viscosity, heat conductivity and relaxation rates do not depend on
-the timestep, and the vibrational levels are advanced by tau-leaping.
+is the default for a single species, the unified stochastic particle
+scheme of `(Kim25b) <#Kim25b>`_ is used, which is second-order
+accurate in time, so that the viscosity, heat conductivity and
+relaxation rates do not depend on the timestep, and the vibrational
+levels are advanced by tau-leaping.
 For timesteps above twice the rotational or vibrational relaxation
 time, the energy exchange of that mode is that of a timestep of twice
 the relaxation time, so that the mode ends a timestep past
@@ -323,16 +324,54 @@ particles in the cell, if the linear system for the coefficients of
 the term cannot be solved, or if the term would change its velocities
 by more than 0.2 of the thermal speed over the timestep.
 
-The mixture model is integrated with the first-order scheme of
-`(Kim25a) <#Kim25a>`_, with the vibrational levels advanced as for the
-*first* scheme of a single species, so the *scheme usp* keyword
-requires a single species.  It differs from `(Kim25a) <#Kim25a>`_ as
-follows (the *interp random* keyword of the mixture model, an
-extension specific to SPARTA, is described below):
+By default, the mixture model is integrated with the first-order
+scheme of `(Kim25a) <#Kim25a>`_, with the vibrational levels advanced
+as for the *first* scheme of a single species.  Like the *first*
+scheme of a single species, it is accurate only for timesteps well
+below the mean collision time: for longer timesteps, the viscosity and
+heat conductivity of the mixture decrease with the timestep.  The
+*scheme usp* keyword selects instead an extension of the second-order
+scheme of `(Kim25b) <#Kim25b>`_ to the *esfpm* mixture model, which is
+specific to SPARTA and requires *model esfpm*:
 
-* The momentum exchange between the species is integrated implicitly
-  (backward Euler) and the temperature exchange between them over the
-  same effective time as the velocity diffusion.  These choices agree
+* The shear stresses of all species after the timestep are those of
+  the trapezoidal rule for their production terms in `(Kim25a)
+  <#Kim25a>`_, which couple the species.  The thermal velocity of each
+  species decays per timestep by the factor of `(Kim25b) <#Kim25b>`_
+  for its Prandtl number, so that its heat flux relaxes at the rate of
+  the trapezoidal rule, and its ellipsoidal statistical parameter and
+  diffusion tensor are chosen so that its shear stress after the
+  timestep is that of the trapezoidal rule.
+* Its temperature after the timestep is that of the exchange with the
+  other species and with the rotational and vibrational modes.
+* The momentum and temperature exchange between the species is
+  integrated by the trapezoidal rule.  For long timesteps, the weight
+  of the new time is raised so that no difference between the species
+  changes its sign over the timestep; the shear stresses use the plain
+  trapezoidal rule, as for a single species.
+* The vibrational levels are advanced by tau-leaping as for a single
+  species.
+* If the diffusion tensor is not positive definite, or the temperature
+  of the species decreases by more than the velocity update can give,
+  the decay factor is lowered to the largest value for which neither
+  happens; this raises the ellipsoidal statistical parameter as in
+  `(Kim25b) <#Kim25b>`_.  For a decay factor of zero, the velocities
+  are sampled from the state after the timestep; if even that is not
+  possible, the diffusion is isotropic.
+
+The viscosity and heat conductivity of the mixture then depend only
+weakly on the timestep.  As for a single species, the energy exchange
+of the rotational and vibrational modes per timestep is limited for
+timesteps much longer than the mean collision time.
+
+The mixture model differs from `(Kim25a) <#Kim25a>`_ also as follows
+(the *interp random* keyword of the mixture model, an extension
+specific to SPARTA, is described below):
+
+* For the first-order scheme, the momentum exchange between the
+  species is integrated implicitly (backward Euler) and the temperature
+  exchange between them over the same effective time as the velocity
+  diffusion.  These choices agree
   with `(Kim25a) <#Kim25a>`_ to first order in the timestep, conserve
   momentum and energy, and keep the model stable for timesteps of many
   mean collision times, for which the explicit update of `(Kim25a)
@@ -488,8 +527,8 @@ Style = none is the default (no collisions).  If the vss style is
 specified, then relax = constant is the default.  For the fp style,
 the defaults are relax = constant, scheme = usp, hybrid = no, nmin = 3,
 model = fpm for a single species and esfpm for several, and interp =
-no.  For a collision mixture with several species, the first-order
-scheme is used.
+no.  For a collision mixture with several species, the default is
+scheme = first.
 
 
 ----------
