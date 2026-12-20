@@ -1025,7 +1025,7 @@ void CollideFP::mix_nonlinear_usp(MixSpecies &s)
     rhs[6+i] = (s.mtrap[i] - s.rho*m0)/(dt*a2);
   }
 
-  nl_solve(s,rhs,dt,1);
+  nl_solve(s,rhs,dt,s.b2,1);
 }
 
 /* ----------------------------------------------------------------------
@@ -1476,7 +1476,8 @@ void CollideFP::mix_correct(int np, double *eold)
    P_ESFPM from the drift and diffusion coefficients actually used,
      Kim and Jun (2025a) Eqs. (30)-(33), so that it includes the positivity
      fixes, as Kim and Jun (2025a) Sec. V.E prescribes for ESFPM+
-   s.nlflag = 1 if the system is solved
+   s.nlflag = 1 if the system is solved and the drift kept; nl_solve()
+     then lowers s.lam and s.chol by the second order of the drift
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_nonlinear(MixSpecies &s)
@@ -1530,20 +1531,26 @@ void CollideFP::mix_nonlinear(MixSpecies &s)
   // the drift changes a velocity by up to wn |N| over the step,
   //   wn = tau (1 - exp(-dt/tau)) of Kim and Jun (2025a) Eq. (108)
 
-  nl_solve(s,rhs,-tau*expm1(-dt/tau),0);
+  nl_solve(s,rhs,-tau*expm1(-dt/tau),-expm1(-2.0*dt/tau),0);
 }
 
 /* ----------------------------------------------------------------------
    solve Kim and Jun (2025a) Eqs. (101)-(102) for the nonlinear drift
      coefficients chi, gam of species S with right-hand sides RHS
-     (overwritten), for a drift of weight WN over the step
+     (overwritten), for a drift of weight WN over the step and a
+     diffusion of weight BB, the factor of lam in the variance that
+     the update adds over the step
    a drift that is not small is dropped, or with CLIP = 1 scaled down
      to the largest allowed size
-   sets s.chi, s.gam and s.nlflag = 1 if solved and kept
+   sets s.chi, s.gam and s.nlflag = 1 if solved and kept, and lowers
+     s.lam and s.chol by the second order of the drift
 ------------------------------------------------------------------------- */
 
-void CollideFP::nl_solve(MixSpecies &s, double *rhs, double wn, int clip)
+void CollideFP::nl_solve(MixSpecies &s, double *rhs, double wn,
+                         double bb, int clip)
 {
+  if (bb <= SMALL) return;
+
   double rho = s.rho;
   double *u = s.r1;
 
@@ -1646,8 +1653,54 @@ void CollideFP::nl_solve(MixSpecies &s, double *rhs, double wn, int clip)
     for (int k = 0; k < 9; k++) x[k] *= NLMAX/amp;
   }
 
-  for (int k = 0; k < 6; k++) s.chi[k] = x[k];
-  for (int k = 0; k < 3; k++) s.gam[k] = x[6+k];
+  // second order of the drift: wn N adds wn^2 <N_i N_j> to <C^_i C^_j>
+  //   over the step, which Eqs. (101)-(102) do not see; it is taken
+  //   from the diffusion, lam -> lam - wn^2 <N_i N_j>/bb, so that this
+  //   part changes neither the stresses nor the energy of the species;
+  //   a drift that leaves lam not positive definite is halved until it
+  //   does, or dropped
+  // the gain wn^2 <N^2>/2 per unit mass would otherwise go to
+  //   mix_correct(), which shares it among all species, so that a
+  //   species whose drift is large would heat the others
+  // SPARTA's own addition to the ESFPM+ model of
+  //   Kim and Jun (2025a) Eqs. (98)-(102)
+  // <N_i N_j> = chi_ik chi_jl cv_kl + chi_ik gam_j cq_k
+  //   + gam_i chi_jl cq_l + gam_i gam_j vq
+
+  double chi[3][3];
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) chi[i][j] = x[SYM[i][j]];
+  double nn[6];
+  for (int i = 0; i < 3; i++)
+    for (int j = i; j < 3; j++) {
+      double sum = x[6+i]*x[6+j]*vq;
+      for (int k = 0; k < 3; k++) {
+        sum += chi[i][k]*x[6+j]*cq[k] + x[6+i]*chi[j][k]*cq[k];
+        for (int l = 0; l < 3; l++)
+          sum += chi[i][k]*chi[j][l]*cv[SYM[k][l]];
+      }
+      nn[SYM[i][j]] = sum;
+    }
+
+  double lam[6],chol[6];
+  double f = 1.0;
+  int ok = 0;
+  for (int itry = 0; itry < 6; itry++, f *= 0.5) {
+    double c = f*f*wn*wn/bb;
+    for (int k = 0; k < 6; k++) lam[k] = s.lam[k] - c*nn[k];
+    if (cholesky3(lam,chol)) {
+      ok = 1;
+      break;
+    }
+  }
+  if (!ok) return;
+
+  for (int k = 0; k < 6; k++) {
+    s.lam[k] = lam[k];
+    s.chol[k] = chol[k];
+  }
+  for (int k = 0; k < 6; k++) s.chi[k] = f*x[k];
+  for (int k = 0; k < 3; k++) s.gam[k] = f*x[6+k];
   s.nlflag = 1;
 }
 

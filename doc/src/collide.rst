@@ -317,13 +317,19 @@ statistical model of `(Kim25a) <#Kim25a>`_ is used, which gives the
 shear stress of each species its Boltzmann production term.  For
 *esfpm+*, the drift of each species contains in addition the linear
 and cubic terms of `(Kim25a) <#Kim25a>`_, so that its heat flux also
-relaxes at the rate of the Boltzmann collision operator.  This term is
-a correction that is valid only near equilibrium; a species of a cell
+relaxes at the rate of the Boltzmann collision operator.  The term
+also adds to the second moments of the velocities at second order in
+the timestep; in SPARTA, this part is subtracted from the diffusion
+tensor of the species, so that it changes neither its shear stress nor
+its temperature, and a term for which the diffusion tensor would no
+longer be positive definite is halved until it is.  This term is a
+correction that is valid only near equilibrium; a species of a cell
 uses the *esfpm* model for a timestep if it has fewer than 10
 particles in the cell, if the linear system for the coefficients of
-the term cannot be solved, or, for the first-order scheme, if the term
-would change its velocities by more than 0.2 of the thermal speed over
-the timestep.
+the term cannot be solved, if its diffusion tensor cannot take up the
+second-order part even of the term halved 5 times, or, for the
+first-order scheme, if the term would change its velocities by more
+than 0.2 of the thermal speed over the timestep.
 
 By default, the mixture model is integrated with the first-order
 scheme of `(Kim25a) <#Kim25a>`_, with the vibrational levels advanced

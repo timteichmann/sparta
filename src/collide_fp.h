@@ -137,7 +137,8 @@ class CollideFP : public CollideVSS {
     double pheat[3];            // ... of rho C^_i C^2
     double ttil;                // translational relaxation temperature
     double sigt[6];             // relaxation shear stress
-    double lam[6];              // tau D_ij
+    double lam[6];              // tau D_ij, less the 2nd order of
+                                //   the ESFPM+ drift
     double chol[6];             // Cholesky factor of lam
     double ktrot;               // k T~_rot
     double qvib;                // exp(-theta_vib / T~_vib)
@@ -194,7 +195,7 @@ class CollideFP : public CollideVSS {
   void mix_stress_trap();
   void mix_heat_trap();
   void mix_nonlinear_usp(MixSpecies &);
-  void nl_solve(MixSpecies &, double *, double, int);
+  void nl_solve(MixSpecies &, double *, double, double, int);
   int usp_trial(MixSpecies &, double, double, double *, double *,
                 double &, double &, double);
   void mix_nonlinear(MixSpecies &);
