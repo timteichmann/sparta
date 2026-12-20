@@ -164,6 +164,8 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
 
   maxcell = 0;
   coef = NULL;
+  mcoef = NULL;
+  mghost = mncoef = 0;
   coefvalid = NULL;
   skipflag = NULL;
   fpmode = NULL;
@@ -196,6 +198,7 @@ CollideFP::~CollideFP()
   if (copymode) return;
 
   memory->destroy(coef);
+  memory->destroy(mcoef);
   memory->destroy(coefvalid);
   memory->destroy(skipflag);
   memory->destroy(fpmode);
@@ -257,12 +260,8 @@ void CollideFP::init()
   if (mixture->nspecies == 1 && mixmodel)
     error->all(FLERR,"Collide fp mixture model used with a single species");
 
-  if (mixture->nspecies > 1) {
-    if (scheme_set && scheme == USP)
-      error->all(FLERR,"Collide fp scheme usp requires a single species");
-    if (interp)
-      error->all(FLERR,"Collide fp interp random requires a single species");
-  }
+  if (mixture->nspecies > 1 && scheme_set && scheme == USP)
+    error->all(FLERR,"Collide fp scheme usp requires a single species");
 
   if (mixture->nspecies != nmix) {
     delete [] msp;
@@ -282,6 +281,10 @@ void CollideFP::init()
     memory->create(fricwork,nmix*nmix,"collide:fricwork");
     memory->create(fricrhs,nmix,"collide:fricrhs");
     memory->create(fricsol,nmix,"collide:fricsol");
+    memory->destroy(mcoef);
+    mghost = MH_N + MS_N*nmix;
+    mncoef = mghost + 2*nmix;
+    if (nmix > 1) memory->create(mcoef,maxcell,mncoef,"collide:mcoef");
   }
 
   if (interp && !irregular) irregular = new Irregular(sparta);
@@ -347,10 +350,16 @@ void CollideFP::collisions()
       fpmode[icell] = 1;
     else fpmode[icell] = 0;
 
-    // the mixture model has no coefficients shared between cells,
-    //   so its cells are updated here with the moments just computed
+    // without random interpolation the mixture model shares no
+    //   coefficients between cells, so its cells are updated here with
+    //   the moments just computed; with it, the coefficients of every
+    //   cell with at least nmin particles are stored first, as for a
+    //   single species
 
-    if (nmix > 1 && fpmode[icell] == 1) mix_update(icell,np);
+    if (nmix > 1) {
+      if (interp) mix_coeffs(icell);
+      else if (fpmode[icell] == 1) mix_update(icell,np);
+    }
   }
 
   nmodecell = nlocal;
@@ -368,6 +377,14 @@ void CollideFP::collisions()
     for (int icell = 0; icell < nlocal; icell++) {
       if (fpmode[icell] != 1) continue;
       fp_update_cell(icell,cinfo[icell].count);
+    }
+  } else if (interp) {
+    for (int icell = 0; icell < nlocal; icell++) {
+      if (fpmode[icell] != 1) continue;
+      int np = cinfo[icell].count;
+      mix_sort(icell,np);
+      mix_restore(icell);
+      mix_step(icell,np);
     }
   }
   ncollstep++;
@@ -1062,6 +1079,8 @@ int CollideFP::target_cell(int icell, double *x)
 /* ----------------------------------------------------------------------
    copy the coefficients of owned cells to the ghost cells of other procs
      that touch this proc's owned cells, for random interpolation
+   the first NGHOST entries of coef, or the first mghost of mcoef for
+     the mixture model
    each proc requests its ghost cells from their owners, which reply
 ------------------------------------------------------------------------- */
 
@@ -1090,6 +1109,9 @@ void CollideFP::ghost_exchange()
 
   struct Request {int ighost,ilocal;};
 
+  double **gc = (nmix > 1) ? mcoef : coef;
+  int ng = (nmix > 1) ? mghost : NGHOST;
+
   int nsend = 0;
   for (int g = nlocal; g < nlocal+nghost; g++) {
     coefvalid[g] = 0;
@@ -1115,8 +1137,7 @@ void CollideFP::ghost_exchange()
     if (nsend == maxsend) {
       maxsend += DELTA;
       memory->grow(proclist,maxsend,"collide:proclist");
-      memory->grow(sbuf,maxsend*(sizeof(int)+NGHOST*sizeof(double)+
-                                 sizeof(double)),"collide:sbuf");
+      memory->grow(sbuf,maxsend*sizeof(Request),"collide:sbuf");
     }
     Request *req = (Request *) sbuf;
     req[nsend].ighost = g;
@@ -1126,7 +1147,7 @@ void CollideFP::ghost_exchange()
   }
 
   int nrecv = irregular->create_data_uniform(nsend,proclist,comm->commsortflag);
-  int nreplybytes = sizeof(double)*(NGHOST+2);
+  int nreplybytes = sizeof(double)*(ng+2);
   int need = MAX(nrecv*(int)sizeof(Request),nrecv*nreplybytes);
   if (need > maxrecv) {
     maxrecv = need;
@@ -1136,7 +1157,7 @@ void CollideFP::ghost_exchange()
   irregular->exchange_uniform(sbuf,sizeof(Request),rbuf);
 
   // reply to requests with coefficients, back to the requesting procs
-  // reply = ighost, valid flag, NGHOST coefficients, as doubles
+  // reply = ighost, valid flag, ng coefficients, as doubles
 
   int *rproc;
   memory->create(rproc,MAX(nrecv,1),"collide:rproc");
@@ -1144,18 +1165,18 @@ void CollideFP::ghost_exchange()
 
   Request *rreq = (Request *) rbuf;
   double *reply;
-  memory->create(reply,MAX(nrecv,1)*(NGHOST+2),"collide:reply");
+  memory->create(reply,MAX(nrecv,1)*(ng+2),"collide:reply");
   for (int i = 0; i < nrecv; i++) {
     int il = rreq[i].ilocal;
-    double *r = &reply[i*(NGHOST+2)];
+    double *r = &reply[i*(ng+2)];
     r[0] = rreq[i].ighost;
     if (il < 0 || il >= nlocal) {
-      for (int m = 1; m < NGHOST+2; m++) r[m] = 0.0;
+      for (int m = 1; m < ng+2; m++) r[m] = 0.0;
       continue;
     }
     r[1] = coefvalid[il];
     if (cells[il].nsurf != 0 || cells[il].nsplit != 1) r[1] = 0.0;
-    for (int m = 0; m < NGHOST; m++) r[2+m] = coef[il][m];
+    for (int m = 0; m < ng; m++) r[2+m] = (r[1] != 0.0) ? gc[il][m] : 0.0;
   }
 
   int nback = irregular->create_data_uniform(nrecv,rproc,comm->commsortflag);
@@ -1168,10 +1189,10 @@ void CollideFP::ghost_exchange()
 
   double *back = (double *) rbuf;
   for (int i = 0; i < nback; i++) {
-    double *r = &back[i*(NGHOST+2)];
+    double *r = &back[i*(ng+2)];
     int g = static_cast<int> (r[0]);
     coefvalid[g] = static_cast<int> (r[1]);
-    for (int m = 0; m < NGHOST; m++) coef[g][m] = r[2+m];
+    for (int m = 0; m < ng; m++) gc[g][m] = r[2+m];
   }
 
   memory->destroy(rproc);
@@ -1334,6 +1355,7 @@ void CollideFP::grow_fp_percell(int n)
   int old = maxcell;
   while (maxcell < n) maxcell += DELTA;
   memory->grow(coef,maxcell,NCOEF+2,"collide:coef");
+  if (nmix > 1) memory->grow(mcoef,maxcell,mncoef,"collide:mcoef");
   memory->grow(coefvalid,maxcell,"collide:coefvalid");
   memory->grow(skipflag,maxcell,"collide:skipflag");
   memory->grow(fpmode,maxcell,"collide:fpmode");

@@ -325,9 +325,10 @@ by more than 0.2 of the thermal speed over the timestep.
 
 The mixture model is integrated with the first-order scheme of
 `(Kim25a) <#Kim25a>`_, with the vibrational levels advanced as for the
-*first* scheme of a single species, so the *scheme usp* and *interp
-random* keywords require a single species.  It differs from `(Kim25a)
-<#Kim25a>`_ as follows:
+*first* scheme of a single species, so the *scheme usp* keyword
+requires a single species.  It differs from `(Kim25a) <#Kim25a>`_ as
+follows (the *interp random* keyword of the mixture model, an
+extension specific to SPARTA, is described below):
 
 * The momentum exchange between the species is integrated implicitly
   (backward Euler) and the temperature exchange between them over the
@@ -417,7 +418,14 @@ cell, or in a cell with fewer than *nmin* particles, the particle
 uses the values of its own cell.  Particles in cells cut by surfaces
 always use the values of their own cell.  Values of cells owned by
 other processors are communicated on every timestep, for the ghost
-cells that touch the cells a processor owns.
+cells that touch the cells a processor owns.  For the mixture model,
+each particle uses the values of its own species in that cell, or
+those of its own cell if that cell has fewer particles of its species
+than 2 or than its own cell has, up to *nmin*; for *esfpm+* the
+nonlinear drift is centred on the means of the cell whose values are
+used.  This extension of `(Kim24b) <#Kim24b>`_ to mixtures is specific
+to SPARTA.  The momentum and energy of each cell are corrected with
+its own values, as for a single species.
 
 In DSMC cells, internal energy relaxation follows the Landau-Teller
 rates of the same collision numbers, since the *fp* style sets

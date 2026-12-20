@@ -34,18 +34,20 @@ namespace SPARTA_NS {
 //     scheme (FIRST or USP); fp_update_cell(), the conservative
 //     correction and interp random (entries below NGHOST) use only
 //     that vector
-// - mixture: mix_update() calls mix_production() for the Boltzmann
+// - mixture: mix_coeffs() calls mix_production() for the Boltzmann
 //     production terms and the exchange between species, then the
-//     model function per species, then mix_advance() and mix_correct()
+//     model function per species, and stores the coefficients of the
+//     cell in mcoef with mix_pack(); mix_step() then calls mix_advance(),
+//     which reads only mcoef, and mix_correct()
 //   mix_production() also sets the ES parameters beta0 and tau0 of
 //     Kim and Jun (2025a), which set the step of the temperature exchange; a
 //     model with another relaxation time changes them there
 //   the model function sets per species tau, chol, ktrot, qvib,
 //     erotexp, levexp and nlflag, and chi and gam if nlflag = 1,
-//     which mix_advance() and mix_correct() read
+//     which mix_pack() stores
 // a new model adds an enum value in both .cpp files, its keyword in
 //   the constructor, its class (single species or mixture) in init(),
-//   and its case in cell_coeffs() or mix_update()
+//   and its case in cell_coeffs() or mix_coeffs()
 
 class CollideFP : public CollideVSS {
  public:
@@ -75,7 +77,10 @@ class CollideFP : public CollideVSS {
 
   int maxcell;          // allocated length of per-cell arrays
   double **coef;        // per-cell FP coefficients, owned + ghost cells
-  int *coefvalid;       // 1 if coef of a cell is set, owned + ghost cells
+  double **mcoef;       // per-cell mixture coefficients, owned + ghost
+  int mghost,mncoef;    // # of mcoef entries sent to ghosts, in all
+  int *coefvalid;       // 1 if coef (mcoef with interp) of a cell is set,
+                        //   owned + ghost cells
   int *skipflag;        // 1 for owned cells skipped by DSMC
 
   int npmax_fp;         // allocated length of per-particle scratch
@@ -133,6 +138,24 @@ class CollideFP : public CollideVSS {
     double chi[6],gam[3];       // nonlinear drift coefficients
   };
 
+  // layout of mcoef of a cell: the mixture velocity, then MS_N entries
+  //   per mixture species, all sent to ghost cells (mghost in all), then
+  //   2 per species for the conservative correction of the cell itself
+
+  enum{MH_VX,MH_VY,MH_VZ,MH_N};
+  enum{MS_NP,                   // # of particles of the species
+       MS_R1,MS_R1Y,MS_R1Z,     // u^_i = <C^_i>
+       MS_UNEW,MS_UNEWY,MS_UNEWZ,  // u^_i after the step
+       MS_C2,                   // <C^2>
+       MS_TAU,                  // relaxation time
+       MS_CHOL,                 // Cholesky factor of tau D_ij, 6 entries
+       MS_KTROT=MS_CHOL+6,      // k T~_rot
+       MS_QVIB,                 // exp(-theta_vib / T~_vib)
+       MS_NL,                   // 1 if chi and gam are used
+       MS_CHI,                  // chi_ij, 6 entries
+       MS_GAM=MS_CHI+6,         // gamma_i, 3 entries
+       MS_N=MS_GAM+3};
+
   int nmix;                     // # of species in the collision mixture
   MixSpecies *msp;              // per mixture species, current cell
   double **nupair;              // collision frequencies nu(ab)
@@ -143,12 +166,17 @@ class CollideFP : public CollideVSS {
   double vmix[3];               // mixture velocity of the cell
   double tmix;                  // mixture T^_tr of the cell
 
+  void mix_sort(int, int);
   void mix_moments(int, int, double *);
+  void mix_coeffs(int);
+  void mix_pack(int);
+  void mix_step(int, int);
+  void mix_restore(int);
   void mix_update(int, int);
   void mix_production();
   void mix_coeffs_es(MixSpecies &);
   void mix_nonlinear(MixSpecies &);
-  void mix_advance(int, double *);
+  void mix_advance(int, int, double *);
   void mix_correct(int, double *);
   int solve_linear(int, double *, double *, double *);
 
@@ -225,10 +253,6 @@ E: Collide fp mixture model used with a single species
 
 The ESFPM and ESFPM+ models are the mixture models of collide fp; a
 single species uses the FPM model.
-
-E: Collide fp interp random requires a single species
-
-Random interpolation is not available for the mixture model.
 
 E: Collide fp requires collide relax constant
 

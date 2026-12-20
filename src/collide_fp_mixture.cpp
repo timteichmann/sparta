@@ -63,13 +63,11 @@ enum{FPM,ESFPM,ESFPMPLUS};             // same as collide_fp.cpp
 static const int SYM[3][3] = {{0,3,4},{3,1,5},{4,5,2}};
 
 /* ----------------------------------------------------------------------
-   moments of all species in cell Icell, relative to the mixture velocity
-   fills msp[] and vmix
-   crit[0] = 1/tau_c, crit[1] = 1/lambda of the mixture, for the
-     switching criterion
+   particles of cell Icell sorted by mixture species into fplist,
+     the species constants and densities in msp[], and vmix
 ------------------------------------------------------------------------- */
 
-void CollideFP::mix_moments(int icell, int np, double *crit)
+void CollideFP::mix_sort(int icell, int np)
 {
   Particle::OnePart *particles = particle->particles;
   Particle::Species *species = particle->species;
@@ -124,6 +122,22 @@ void CollideFP::mix_moments(int icell, int np, double *crit)
   vmix[0] = mv[0]/mtot;
   vmix[1] = mv[1]/mtot;
   vmix[2] = mv[2]/mtot;
+}
+
+/* ----------------------------------------------------------------------
+   moments of all species in cell Icell, relative to the mixture velocity
+   fills msp[] and vmix
+   crit[0] = 1/tau_c, crit[1] = 1/lambda of the mixture, for the
+     switching criterion
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_moments(int icell, int np, double *crit)
+{
+  Particle::OnePart *particles = particle->particles;
+  Particle::Species *species = particle->species;
+  double boltz = update->boltz;
+
+  mix_sort(icell,np);
 
   // particle means of C^ products up to 4th order, per species
   // r3 is accumulated for i <= j <= k, r4[ij] = <C^2 C^_i C^_j>
@@ -241,12 +255,26 @@ void CollideFP::mix_moments(int icell, int np, double *crit)
        between species over the step, shared by models that match them
    - per-species model coefficients: drift, diffusion and internal
        relaxation, Kim and Jun (2025a) Sec. IV for ESFPM and ESFPM+
+   - mix_pack(): coefficients of the cell stored in mcoef
    - mix_advance(): stochastic update of the particles,
        Kim and Jun (2025a) Sec. V.A
    - mix_correct(): conservative correction, Kim and Jun (2025a) Sec. V.B
+   with random interpolation, collisions() calls mix_coeffs() for every
+     cell first and mix_step() after the ghost exchange
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_update(int icell, int np)
+{
+  mix_coeffs(icell);
+  mix_step(icell,np);
+}
+
+/* ----------------------------------------------------------------------
+   coefficients of all species of cell Icell, with the moments of
+     mix_moments(), stored in mcoef[icell]
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_coeffs(int icell)
 {
   mix_production();
 
@@ -264,8 +292,71 @@ void CollideFP::mix_update(int icell, int np)
     }
   }
 
+  mix_pack(icell);
+}
+
+/* ----------------------------------------------------------------------
+   store vmix and the coefficients of msp[] in mcoef[icell],
+     see the layout in collide_fp.h
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_pack(int icell)
+{
+  double *c = mcoef[icell];
+  c[MH_VX] = vmix[0];
+  c[MH_VY] = vmix[1];
+  c[MH_VZ] = vmix[2];
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    double *b = &c[MH_N + MS_N*a];
+    for (int k = 0; k < MS_N; k++) b[k] = 0.0;
+    c[mghost + 2*a] = c[mghost + 2*a + 1] = 0.0;
+    if (s.np == 0) continue;
+    b[MS_NP] = s.np;
+    for (int i = 0; i < 3; i++) {
+      b[MS_R1+i] = s.r1[i];
+      b[MS_UNEW+i] = s.unew[i];
+    }
+    b[MS_C2] = s.c2avg;
+    b[MS_TAU] = s.tau;
+    for (int k = 0; k < 6; k++) b[MS_CHOL+k] = s.chol[k];
+    b[MS_KTROT] = s.ktrot;
+    b[MS_QVIB] = s.qvib;
+    if (s.nlflag) {
+      b[MS_NL] = 1.0;
+      for (int k = 0; k < 6; k++) b[MS_CHI+k] = s.chi[k];
+      for (int i = 0; i < 3; i++) b[MS_GAM+i] = s.gam[i];
+    }
+    c[mghost + 2*a] = s.erotexp;
+    c[mghost + 2*a + 1] = s.levexp;
+  }
+}
+
+/* ----------------------------------------------------------------------
+   expected internal energies of the species of cell Icell from
+     mcoef[icell], for mix_correct() after mix_sort()
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_restore(int icell)
+{
+  double *c = mcoef[icell];
+  for (int a = 0; a < nmix; a++) {
+    msp[a].erotexp = c[mghost + 2*a];
+    msp[a].levexp = c[mghost + 2*a + 1];
+  }
+}
+
+/* ----------------------------------------------------------------------
+   stochastic update and conservative correction of cell Icell, with
+     the particles sorted by mix_sort() or mix_moments() and the
+     coefficients of mcoef
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_step(int icell, int np)
+{
   double eold[3];
-  mix_advance(np,eold);
+  mix_advance(icell,np,eold);
   mix_correct(np,eold);
 }
 
@@ -726,15 +817,25 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
 }
 
 /* ----------------------------------------------------------------------
-   stochastic update of all particles of the cell with the coefficients
-     of each species, Kim and Jun (2025a) Sec. V.A
+   stochastic update of all particles of cell Icell with the coefficients
+     of each species in mcoef, Kim and Jun (2025a) Sec. V.A
    drift towards vmix + unew, diffusion with chol and relaxation time
-     tau, and the nonlinear drift chi, gam if nlflag is set
+     tau, and the nonlinear drift chi, gam if set
+   with random interpolation, a particle uses the coefficients of its
+     species in the cell containing its pseudo-moved position, as
+     Kim and Jun (2024b) Eqs. (20)-(21) do for a single species, and
+     those of its own cell if that cell has no coefficients or fewer
+     particles of its species than MAX(2,MIN(nmin,np)), np those of its
+     own cell, so that a trace species does not take the moments of a
+     few particles of another cell; with ESFPM+ the nonlinear drift is
+     centred on the means of the cell whose coefficients are used;
+     this extension to mixtures is SPARTA's own, not part of
+     Kim and Jun (2024b) or (2025a)
    eold = translational energy relative to vmix, rotational and
      vibrational energy of the cell before the update
 ------------------------------------------------------------------------- */
 
-void CollideFP::mix_advance(int np, double *eold)
+void CollideFP::mix_advance(int icell, int np, double *eold)
 {
   Particle::OnePart *particles = particle->particles;
   double boltz = update->boltz;
@@ -745,23 +846,35 @@ void CollideFP::mix_advance(int np, double *eold)
     vibmode = particle->eiarray[particle->ewhich[index_vibmode]];
 
   double etrold = 0.0, erotold = 0.0, evibold = 0.0;
+  double *cown = mcoef[icell];
 
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
     if (s.np == 0) continue;
     double kthetav = boltz*s.thetav;
-    double ea = exp(-dt/s.tau);
-    double eb = sqrt(-expm1(-2.0*dt/s.tau));
-    double fn = -expm1(-dt/s.tau)*s.tau;
+    int boff = MH_N + MS_N*a;
 
-    double *unew = s.unew;
+    // decay factors of the own cell
+
+    double tauown = cown[boff+MS_TAU];
+    double eaown = exp(-dt/tauown);
+    double ebown = sqrt(-expm1(-2.0*dt/tauown));
+    double fnown = -expm1(-dt/tauown)*tauown;
+
+    // with interpolation: minimum # of particles of the species in the
+    //   cell whose coefficients are used, and the decay factors of the
+    //   last such cell
+
+    double npmin = MAX(2,MIN(nmin,s.np));
+    int jlast = -1;
+    double eaj = 0.0, ebj = 0.0, fnj = 0.0;
 
     for (int n = 0; n < s.np; n++) {
       int m = s.first + n;
       Particle::OnePart *p = &particles[fplist[m]];
       double *v = p->v;
-      double ch[3] = {v[0]-vmix[0], v[1]-vmix[1], v[2]-vmix[2]};
-      etrold += 0.5*s.mass*(ch[0]*ch[0] + ch[1]*ch[1] + ch[2]*ch[2]);
+      double co[3] = {v[0]-vmix[0], v[1]-vmix[1], v[2]-vmix[2]};
+      etrold += 0.5*s.mass*(co[0]*co[0] + co[1]*co[1] + co[2]*co[2]);
       erot_old[m] = p->erot;
       evib_old[m] = p->evib;
       lev_old[m] = s.vibflag ?
@@ -769,33 +882,62 @@ void CollideFP::mix_advance(int np, double *eold)
       erotold += p->erot;
       evibold += p->evib;
 
+      // coefficients of the own or the interpolation cell
+
+      double *c = cown;
+      double ea = eaown, eb = ebown, fn = fnown;
+      if (interp) {
+        int jcell = target_cell(icell,p->x);
+        if (jcell >= 0 && jcell != icell && coefvalid[jcell] &&
+            mcoef[jcell][boff+MS_NP] >= npmin) {
+          c = mcoef[jcell];
+          if (jcell != jlast) {
+            double tau = c[boff+MS_TAU];
+            eaj = exp(-dt/tau);
+            ebj = sqrt(-expm1(-2.0*dt/tau));
+            fnj = -expm1(-dt/tau)*tau;
+            jlast = jcell;
+          }
+          ea = eaj;
+          eb = ebj;
+          fn = fnj;
+        }
+      }
+      double *b = &c[boff];
+      double *vm = &c[MH_VX];
+      double *r1 = &b[MS_R1];
+      double *unew = &b[MS_UNEW];
+      double ch[3] = {v[0]-vm[0], v[1]-vm[1], v[2]-vm[2]};
+
       // velocity, Hepp's scheme, Kim and Jun (2025a) Eq. (108)
       // nonlinear drift N_i of Kim and Jun (2025a) Eq. (99) at the old
       //   velocity
 
       double nl[3] = {0.0,0.0,0.0};
-      if (s.nlflag) {
-        double dc[3] = {ch[0]-s.r1[0], ch[1]-s.r1[1], ch[2]-s.r1[2]};
-        double ds = ch[0]*ch[0] + ch[1]*ch[1] + ch[2]*ch[2] - s.c2avg;
+      if (b[MS_NL] > 0.0) {
+        double *chi = &b[MS_CHI];
+        double *gam = &b[MS_GAM];
+        double dc[3] = {ch[0]-r1[0], ch[1]-r1[1], ch[2]-r1[2]};
+        double ds = ch[0]*ch[0] + ch[1]*ch[1] + ch[2]*ch[2] - b[MS_C2];
         for (int i = 0; i < 3; i++)
-          nl[i] = s.chi[SYM[i][0]]*dc[0] + s.chi[SYM[i][1]]*dc[1] +
-            s.chi[SYM[i][2]]*dc[2] + s.gam[i]*ds;
+          nl[i] = chi[SYM[i][0]]*dc[0] + chi[SYM[i][1]]*dc[1] +
+            chi[SYM[i][2]]*dc[2] + gam[i]*ds;
       }
       double g0 = random->gaussian();
       double g1 = random->gaussian();
       double g2 = random->gaussian();
-      double *l = s.chol;
-      v[0] = vmix[0] + unew[0] + ea*(ch[0]-s.r1[0]) + fn*nl[0] +
+      double *l = &b[MS_CHOL];
+      v[0] = vm[0] + unew[0] + ea*(ch[0]-r1[0]) + fn*nl[0] +
         eb*(l[0]*g0);
-      v[1] = vmix[1] + unew[1] + ea*(ch[1]-s.r1[1]) + fn*nl[1] +
+      v[1] = vm[1] + unew[1] + ea*(ch[1]-r1[1]) + fn*nl[1] +
         eb*(l[1]*g0 + l[2]*g1);
-      v[2] = vmix[2] + unew[2] + ea*(ch[2]-s.r1[2]) + fn*nl[2] +
+      v[2] = vm[2] + unew[2] + ea*(ch[2]-r1[2]) + fn*nl[2] +
         eb*(l[3]*g0 + l[4]*g1 + l[5]*g2);
 
       // rotational energy, Milstein scheme, Kim and Jun (2025a) Eq. (110)
 
       if (s.xirot) {
-        double ktr = MAX(s.ktrot,0.0);
+        double ktr = MAX(b[MS_KTROT],0.0);
         double g = random->gaussian();
         double r = sqrt(MAX(p->erot,0.0))*ea + sqrt(0.5*ktr)*eb*g;
         p->erot = 0.5*(s.xirot-1)*ktr*eb*eb + r*r;
@@ -805,7 +947,7 @@ void CollideFP::mix_advance(int np, double *eold)
       //   Sec. V.A with the rates of Kim and Jun (2025a) Eqs. (69), (82)
 
       if (s.vibflag) {
-        int lev = vib_ssa(lev_old[m],s.qvib,s.tau,dt);
+        int lev = vib_ssa(lev_old[m],b[MS_QVIB],b[MS_TAU],dt);
         p->evib = lev*kthetav;
         if (vibmode) vibmode[fplist[m]][0] = lev;
       }
