@@ -404,9 +404,9 @@ void CollideFP::mix_production()
   double boltz = update->boltz;
   double dt = update->dt;
 
-  int nspresent = 0;
+  double ntot = 0.0;
   for (int a = 0; a < nmix; a++)
-    if (msp[a].np) nspresent++;
+    if (msp[a].np) ntot += msp[a].ndens;
 
   // collision frequencies nu(ab) = p^(ab) / mu^(ab), Kim and Jun (2025a)
   //   Eqs. (56)-(59)
@@ -542,16 +542,21 @@ void CollideFP::mix_production()
   }
 
   // Q, Kim and Jun (2025a) Eq. (43): internal energy released over the step,
-  //   -sint, shared equally per volume by the species present in the cell,
-  //   so a trace species takes a large temperature change, which the
-  //   positivity fixes of mix_coeffs_es() and mix_coeffs_usp() and the
-  //   correction of mix_correct() bound
+  //   -sint, here shared by the species present in the cell in proportion
+  //   to their number densities n_a, so that all take the same change of
+  //   translational temperature, as the common T_mix with heat capacity
+  //   C_tr above assumes; Kim and Jun (2025a) Sec. III A shares it
+  //   equally per volume, so that a trace species takes a large
+  //   temperature change, even from the internal energy of the other
+  //   species; neither distinguishes the species that release the
+  //   energy or the masses of their collision partners; SPARTA's own
+  //   choice; both agree for equal number densities
   // qint = Q / dte, with dte the effective time over which the relaxation
   //   toward T~ applies a rate (see below), replaces Q of Kim and Jun
   //   (2025a) Eqs. (48), (74), so that the update releases Q over the step;
   //   it agrees with Eq. (43) to first order in dt
 
-  double qstep = -sint/nspresent;
+  double qfrac = (ntot > 0.0) ? -sint/ntot : 0.0;
 
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
@@ -820,8 +825,8 @@ void CollideFP::mix_production()
     if (s.np == 0) continue;
     s.ptrmix = 3.0*s.rho*s.rgas*(fricsol[a] - s.that)/s.dte;
     s.dthat = fricsol[a] - s.that;
-    s.qstep = qstep;
-    s.qint = qstep/s.dte;
+    s.qstep = qfrac*s.ndens;
+    s.qint = s.qstep/s.dte;
     s.ptr = s.ptrmix + 2.0*s.qint;
     for (int i = 0; i < 3; i++)
       for (int j = i; j < 3; j++)

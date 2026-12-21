@@ -437,6 +437,15 @@ specific to SPARTA, is described below):
   drops the exchange instead, which keeps a mode that relaxes much
   faster than the translation of its species, as the rotation of a
   heavy species in a light gas, from releasing its energy.
+* The energy released by the rotational and vibrational modes goes to
+  the translation of the species in proportion to their number
+  densities, so that all species take the same change of temperature,
+  as the common mixture temperature of the exchange assumes.  `(Kim25a)
+  <#Kim25a>`_ shares it equally per volume, so that a trace species
+  takes a large change of temperature, even from the internal energy
+  of the other species.  Neither distinguishes the species that release
+  the energy or the masses of their collision partners; both agree for
+  equal number densities.
 * The collision frequency of a species pair, Eq. (59) of `(Kim25a)
   <#Kim25a>`_, uses the cube of the mass ratio, which makes the
   production terms conserve momentum and energy, and the VSS factor
