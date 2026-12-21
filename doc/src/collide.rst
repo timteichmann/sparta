@@ -421,8 +421,14 @@ specific to SPARTA, is described below):
   rotational and vibrational modes of all species over the timestep
   follows from the trapezoidal rule, as in the second-order scheme of
   `(Kim25b) <#Kim25b>`_ for a single species, with all species sharing
-  the mixture temperature.  It agrees with `(Kim25a) <#Kim25a>`_ to
-  first order in the timestep.  For timesteps above twice the
+  the mixture temperature.  As in Eqs. (40)-(41) of `(Kim25a)
+  <#Kim25a>`_, the modes relax toward the mixture temperature defined
+  above.  A species whose temperature differs from that of its
+  collision partners, as a hot heavy trace species in a light gas,
+  therefore relaxes toward that mean, whereas in DSMC it relaxes toward
+  the temperature of the relative translational energy of its
+  collisions.  The exchange agrees with `(Kim25a) <#Kim25a>`_ to first
+  order in the timestep.  For timesteps above twice the
   relaxation time of a mode, the exchange is that of a timestep of
   twice the relaxation time.  The mode then ends a timestep near
   equilibrium, past it by at most a quarter of its distance for the

@@ -478,6 +478,10 @@ void CollideFP::mix_production()
   //   integrated with the trapezoidal rule as in Kim and Jun (2025b)
   //   Eqs. (17)-(26), all species sharing the translational temperature
   //   T_mix with heat capacity C_tr = sum_a n_a c_tr
+  // a species whose temperature differs from that of its collision
+  //   partners, as a hot heavy trace species in a light gas, relaxes
+  //   toward T_mix; in DSMC it relaxes toward the temperature of the
+  //   relative translational energy of its collisions
   // per particle of mode m of species a, with heat capacity c_m:
   //   de_m = dt/(2 tau_m) c_m [(T - T_m) + (T' - T_m')],
   //   T' = T - S/C_tr, T_m' = T_m + de_m/c_m, S = sum_m n_a de_m
