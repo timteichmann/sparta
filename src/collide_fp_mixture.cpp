@@ -543,9 +543,10 @@ void CollideFP::mix_production()
   //   so a trace species takes a large temperature change, which the
   //   positivity fixes of mix_coeffs_es() and mix_coeffs_usp() and the
   //   correction of mix_correct() bound
-  // qint = Q / dte, the rate of the exchange step dte below, replaces
-  //   Q of Kim and Jun (2025a) Eqs. (48), (74), so that it matches the actual
-  //   change; it agrees with Eq. (43) to first order in dt
+  // qint = Q / dte, with dte the effective time over which the relaxation
+  //   toward T~ applies a rate (see below), replaces Q of Kim and Jun
+  //   (2025a) Eqs. (48), (74), so that the update releases Q over the step;
+  //   it agrees with Eq. (43) to first order in dt
 
   double qstep = -sint/nspresent;
 
@@ -732,16 +733,21 @@ void CollideFP::mix_production()
 
   // species temperatures after the exchange, with the exchange of
   //   Kim and Jun (2025a) Eq. (48) between species taken at the new time:
-  //   T^_a(n+1) = T^_a + dte_a [tdiff_a - sum_b texch(ab) (T^_a - T^_b)(n+1)]
+  //   T^_a(n+1) = T^_a + dt [tdiff_a - sum_b texch(ab) (T^_a - T^_b)(n+1)]
   //   with dT^_a/dt = ptr_a / (3 rho_a R_a) of Kim and Jun (2025a) Eq. (48)
   //   without 2Q
-  // dte = tau0/2 (1 - exp(-2 dt/tau0)) is the step of the exchange
-  //   that the relaxation toward T~_mix of Kim and Jun (2025a) Eq. (73) makes,
-  //   since T~_mix = tau0/2 dT^/dt; the explicit step overshoots once
-  //   dte exceeds about 1/texch, a few mean collision times
-  // ptrmix = 3 rho R (T^(n+1) - T^)/dte replaces the exchange part of
-  //   Kim and Jun (2025a) Eq. (48) in T~_mix and in ESFPM+, so that they match
-  //   the actual change; it agrees with Eq. (48) to first order in dt
+  // the exchange is taken over the full step dt for all species, so that
+  //   it conserves energy and its rate does not depend on dt
+  // scheme first: dte = tau0/2 (1 - exp(-2 dt/tau0)) is the effective time
+  //   over which the relaxation toward T~_mix of Kim and Jun (2025a)
+  //   Eq. (73) applies a rate, since T~_mix = tau0/2 dT^/dt;
+  //   ptrmix = 3 rho R (T^(n+1) - T^)/dte replaces the exchange part of
+  //   Kim and Jun (2025a) Eq. (48) in T~_mix and in ESFPM+, so that the
+  //   update makes the exchange of the full step; it agrees with Eq. (48)
+  //   to first order in dt
+  // an exchange over dte itself would slow down once dt exceeds tau0, most
+  //   for a light species, and would not conserve energy between species of
+  //   different tau0; the exchange over dt is SPARTA's own choice
   // scheme usp: dte = dt and the exchange is taken at the weight theta of
   //   the new time, as the friction above
 
@@ -753,7 +759,7 @@ void CollideFP::mix_production()
       else dte = -0.5*msp[a].tau0*expm1(-2.0*dt/msp[a].tau0);
     }
     msp[a].dte = dte;
-    double dtx = thx*dte;
+    double dtx = thx*dt;
     for (int b = 0; b < nmix; b++) {
       double v = 0.0;
       if (a == b) {
@@ -763,10 +769,10 @@ void CollideFP::mix_production()
       } else v = -dtx*texch[a][b];
       fricwork[a*nmix+b] = v;
     }
-    fricrhs[a] = msp[a].that + dte*msp[a].tdiff;
+    fricrhs[a] = msp[a].that + dt*msp[a].tdiff;
     if (scheme == USP)
       for (int b = 0; b < nmix; b++)
-        fricrhs[a] -= (dte-dtx)*texch[a][b]*(msp[a].that - msp[b].that);
+        fricrhs[a] -= (dt-dtx)*texch[a][b]*(msp[a].that - msp[b].that);
   }
   if (!solve_linear(nmix,fricwork,fricrhs,fricsol))
     for (int a = 0; a < nmix; a++) fricsol[a] = msp[a].that;

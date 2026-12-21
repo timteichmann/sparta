@@ -133,7 +133,9 @@ class CollideFP : public CollideVSS {
     double unew[3];             // diffusion velocity after the step
     double ptrmix;              // species exchange part of ptr
     double tdiff;               // dT^/dt from the diffusion velocities
-    double dte;                 // step of the temperature exchange
+    double dte;                 // effective time over which the
+                                //   relaxation toward ttil applies
+                                //   a rate
     double smix[6];             // species exchange part of psig
     double ptr;                 // Boltzmann production of rho C^2
     double psig[6];             // ... of rho C^<i C^j>

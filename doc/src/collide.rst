@@ -386,9 +386,10 @@ The mixture model differs from `(Kim25a) <#Kim25a>`_ also as follows
 specific to SPARTA, is described below):
 
 * For the first-order scheme, the momentum exchange between the
-  species is integrated implicitly (backward Euler) and the temperature
-  exchange between them over the same effective time as the velocity
-  diffusion.  These choices agree
+  species and the temperature exchange between them are integrated
+  implicitly (backward Euler) over the timestep, and the relaxation
+  temperature of each species is set so that the update makes the
+  exchange of the full timestep.  These choices agree
   with `(Kim25a) <#Kim25a>`_ to first order in the timestep, conserve
   momentum and energy, and keep the model stable for timesteps of many
   mean collision times, for which the explicit update of `(Kim25a)
