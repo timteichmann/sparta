@@ -334,7 +334,6 @@ void CollideFP::mix_pack(int icell)
       b[MS_UNEW+i] = s.unew[i];
     }
     b[MS_C2] = s.c2avg;
-    b[MS_TAU] = s.tau;
     if (scheme == USP) {
       b[MS_A] = s.alpha;
       b[MS_B] = sqrt(MAX(s.b2,0.0));
@@ -345,6 +344,10 @@ void CollideFP::mix_pack(int icell)
       b[MS_B] = sqrt(-expm1(-2.0*dt/s.tau));
       b[MS_FN] = -expm1(-dt/s.tau)*s.tau;
     }
+    b[MS_AROT] = s.arot;
+    b[MS_BROT] = s.brot;
+    b[MS_B2VIB] = s.b2vib;
+    b[MS_TAUVIB] = s.tauvupd;
     for (int k = 0; k < 6; k++) b[MS_CHOL+k] = s.chol[k];
     b[MS_KTROT] = s.ktrot;
     b[MS_QVIB] = s.qvib;
@@ -852,8 +855,9 @@ double CollideFP::theta_trap(double **rate, double dt)
 /* ----------------------------------------------------------------------
    ESFPM coefficients of species S, Kim and Jun (2025a) Sec. IV, from the
      production terms and the exchange of mix_production()
-   sets ttil, sigt, beta, tau, lowflag, lam, chol, ktrot, erotexp, qvib,
-     levexp and nlflag = 0
+   sets ttil, sigt, beta, tau, taui, lowflag, lam, chol, and through
+     mix_internal() ktrot, erotexp, qvib, levexp, arot, brot, b2vib,
+     tauvupd, and nlflag = 0
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_coeffs_es(MixSpecies &s)
@@ -916,13 +920,17 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
   double rt = s.rgas*s.ttil;
   s.beta = s.beta0;
   if (lmax > 0.0) s.beta = MAX(s.beta0,-rt/lmax);
-  s.tau = 2.0*(1.0-s.beta)/s.sumnu;
+  s.tau = s.taui = 2.0*(1.0-s.beta)/s.sumnu;
 
   // a species with T~_tr < 0 above: T_tr(n+1) = a2 T_tr + (1-a2) T~_tr
   //   = ttarget with a2 = exp(-2 dt/tau); T~_tr >= 0 from it if the tau
   //   of Eq. (77) cools enough, else T~_tr = 0, tau from a2 T_tr =
   //   ttarget and beta from tau; beta of Eq. (76) at T~_tr = 0 keeps
   //   tau D positive semidefinite for the raised T~_tr
+  // the internal modes keep taui, the tau of Eq. (77), so that the
+  //   lowering does not change the decay factors of their update, which
+  //   set how fast their distribution relaxes and how much energy they
+  //   can lose per step; SPARTA's own choice
 
   s.lowflag = 0;
   if (ttarget >= 0.0 && s.ttr > 0.0) {
@@ -950,7 +958,7 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
     s.chol[1] = s.chol[3] = s.chol[4] = 0.0;
   }
 
-  mix_internal(s,-expm1(-2.0*dt/s.tau));
+  mix_internal(s,exp(-dt/s.taui),-expm1(-2.0*dt/s.taui),s.taui);
   s.nlflag = 0;
 }
 
@@ -1115,8 +1123,9 @@ void CollideFP::mix_nonlinear_usp(MixSpecies &s)
    ESFPM coefficients of species S for scheme usp, from the production
      terms and the exchange of mix_production() and sigtrap of
      mix_stress_trap()
-   sets ttil, beta, alpha, b2, tau, lam, chol, ktrot, erotexp, qvib,
-     levexp and nlflag = 0
+   sets ttil, beta, alpha, b2, tau, taui, lam, chol, and through
+     mix_internal() ktrot, erotexp, qvib, levexp, arot, brot, b2vib,
+     tauvupd, and nlflag = 0
    this extension of the USP scheme of Kim and Jun (2025b) Sec. 3.1 to the
      ESFPM mixture model of Kim and Jun (2025a) is SPARTA's own:
    - the thermal velocity decays per step by alpha, Kim and Jun (2025b)
@@ -1222,9 +1231,9 @@ void CollideFP::mix_coeffs_usp(MixSpecies &s)
   s.beta = beta;
   s.alpha = alpha;
   s.b2 = b2;
-  s.tau = r0*(1.0-beta);
+  s.tau = s.taui = r0*(1.0-beta);
 
-  mix_internal(s,b2);
+  mix_internal(s,alpha,b2,s.tau);
   s.nlflag = 0;
 }
 
@@ -1250,45 +1259,69 @@ int CollideFP::usp_trial(MixSpecies &s, double rr, double dtemp,
 }
 
 /* ----------------------------------------------------------------------
-   internal relaxation of species S over the step: k T~_rot, q_vib and
-     the expected means erotexp, levexp from the exchange derot, dlev of
-     mix_production(), for an update that relaxes the means by the
-     fraction B2 of their distance from the relaxation values
+   internal relaxation of species S over the step: k T~_rot, q_vib, the
+     decay factors arot, brot of rotation, b2vib and tauvupd of vibration,
+     and the expected means erotexp, levexp from the exchange derot, dlev
+     of mix_production(), for an update with decay factor A, B2 = b^2 and
+     relaxation time TAU of the translational mode, for scheme first
+     those of taui
 ------------------------------------------------------------------------- */
 
-void CollideFP::mix_internal(MixSpecies &s, double b2)
+void CollideFP::mix_internal(MixSpecies &s, double a, double b2, double tau)
 {
+  double dt = update->dt;
+
   // internal relaxation temperatures e(T^rel) = e + de/b2, so that the
   //   relaxation of the Milstein and Gillespie updates over the step moves
   //   the mean by the exchange de of mix_production(), as Kim and Jun (2025b)
   //   Eqs. (23), (26) for one species
-  // positivity: de is limited to -b2 e, for which e(T^rel) = 0, the
-  //   limit of the positivity fix of Kim and Jun (2025a) Eq. (123);
-  //   dropping the exchange there, as that fix does, would stop a hot
-  //   mode from relaxing while its step exceeds b2 e; the difference to
-  //   the energy release in qint is taken up by mix_correct()
+  // positivity: a mode that loses more than b2 e, for which e(T^rel) = 0,
+  //   takes e(T^rel) = 0 and the larger b2 = -de/e that makes its change,
+  //   with the relaxation time tau = -2 dt / ln(1 - b2) of the
+  //   vibrational update, as the decay factor of mix_coeffs_usp(); the
+  //   positivity fix of Kim and Jun (2025a) Eq. (123) drops the exchange
+  //   instead, which keeps a mode whose relaxation is much faster than
+  //   the translational one, as the rotation of a heavy species in a
+  //   light gas, from releasing the energy of Q in mix_production();
+  //   SPARTA's own choice; mix_correct() takes up a loss beyond e
   // expected means after the step e + de, in place of Kim and Jun (2025a)
   //   Eqs. (111)-(112), (114)-(115)
 
   s.ktrot = 0.0;
   s.erotexp = s.erot;
+  s.arot = a;
+  s.brot = sqrt(MAX(b2,0.0));
   if (s.xirot) {
-    double de = 0.0, erel = s.erot;
-    if (b2 > SMALL) {
-      de = MAX(s.derot,-b2*s.erot);
+    double de = s.derot, erel = s.erot;
+    if (s.erot > 0.0 && de < -b2*s.erot) {
+      double b2r = MIN(-de/s.erot,1.0);
+      de = -b2r*s.erot;
+      erel = 0.0;
+      s.arot = sqrt(1.0-b2r);
+      s.brot = sqrt(b2r);
+    } else if (b2 > SMALL) {
+      de = MAX(de,-s.erot);
       erel = MAX(s.erot + de/b2,0.0);
-    }
+    } else de = 0.0;
     s.ktrot = 2.0*erel/s.xirot;
     s.erotexp = s.erot + de;
   }
   s.qvib = 0.0;
   s.levexp = s.lev;
+  s.b2vib = b2;
+  s.tauvupd = tau;
   if (s.vibflag) {
-    double dl = 0.0, lrel = s.lev;
-    if (b2 > SMALL) {
-      dl = MAX(s.dlev,-b2*s.lev);
+    double dl = s.dlev, lrel = s.lev;
+    if (s.lev > 0.0 && dl < -b2*s.lev) {
+      double b2v = MIN(-dl/s.lev,1.0);
+      dl = -b2v*s.lev;
+      lrel = 0.0;
+      s.b2vib = b2v;
+      s.tauvupd = -2.0*dt/log1p(-MIN(b2v,1.0-SMALL));
+    } else if (b2 > SMALL) {
+      dl = MAX(dl,-s.lev);
       lrel = MAX(s.lev + dl/b2,0.0);
-    }
+    } else dl = 0.0;
     s.qvib = lrel/(1.0+lrel);
     s.levexp = s.lev + dl;
   }
@@ -1408,19 +1441,22 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
       if (s.xirot) {
         double ktr = MAX(b[MS_KTROT],0.0);
         double g = random->gaussian();
-        double r = sqrt(MAX(p->erot,0.0))*ea + sqrt(0.5*ktr)*eb*g;
-        p->erot = 0.5*(s.xirot-1)*ktr*eb*eb + r*r;
+        double ar = b[MS_AROT], br = b[MS_BROT];
+        double r = sqrt(MAX(p->erot,0.0))*ar + sqrt(0.5*ktr)*br*g;
+        p->erot = 0.5*(s.xirot-1)*ktr*br*br + r*r;
       }
 
       // vibrational level, Gillespie's direct method, Kim and Jun (2025a)
       //   Sec. V.A with the rates of Kim and Jun (2025a) Eqs. (69), (82),
-      //   or for scheme usp the tau-leaping of a single species
+      //   or the relaxation time of mix_internal() for a mode at its
+      //   limit, or for scheme usp the tau-leaping of a single species
 
       if (s.vibflag) {
         int lev;
         if (scheme == USP)
-          lev = vib_tauleap(lev_old[m],b[MS_QVIB],eb*eb,b[MS_TAU]);
-        else lev = vib_ssa(lev_old[m],b[MS_QVIB],b[MS_TAU],dt);
+          lev = vib_tauleap(lev_old[m],b[MS_QVIB],b[MS_B2VIB],
+                            b[MS_TAUVIB]);
+        else lev = vib_ssa(lev_old[m],b[MS_QVIB],b[MS_TAUVIB],dt);
         p->evib = lev*kthetav;
         if (vibmode) vibmode[fplist[m]][0] = lev;
       }

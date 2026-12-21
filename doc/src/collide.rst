@@ -398,7 +398,8 @@ specific to SPARTA, is described below):
   update cannot cool it enough with a relaxation temperature of zero,
   through a relaxation temperature of zero and the relaxation time that
   makes its change, as for the decay factor of the second-order scheme,
-  and no nonlinear drift; `(Kim25a)
+  and no nonlinear drift; its rotational and vibrational modes keep the
+  relaxation time of Eq. (77) of `(Kim25a) <#Kim25a>`_.  `(Kim25a)
   <#Kim25a>`_ drops the negative parts of the relaxation temperature
   instead, which slows the cooling of a hot species with a long
   relaxation time, as a heavy trace species in a light gas.  These
@@ -429,7 +430,13 @@ specific to SPARTA, is described below):
   <#Kim25a>`_ instead moves a mode per timestep by at most the fraction
   of its distance from equilibrium given by the ratio of the velocity
   relaxation time to twice the relaxation time of the mode, so that it
-  lags for timesteps of many mean collision times.
+  lags for timesteps of many mean collision times.  A mode that loses
+  more energy than the update can take with a relaxation energy of zero
+  takes a relaxation energy of zero and the decay factor that makes its
+  change; the positivity fix of `(Kim25a) <#Kim25a>`_, Eq. (123),
+  drops the exchange instead, which keeps a mode that relaxes much
+  faster than the translation of its species, as the rotation of a
+  heavy species in a light gas, from releasing its energy.
 * The collision frequency of a species pair, Eq. (59) of `(Kim25a)
   <#Kim25a>`_, uses the cube of the mass ratio, which makes the
   production terms conserve momentum and energy, and the VSS factor

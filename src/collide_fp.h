@@ -49,8 +49,9 @@ namespace SPARTA_NS {
 //   the model function (for scheme USP mix_coeffs_usp(), called after
 //     mix_stress_trap(), and for ESFPM+ after mix_heat_trap(), with
 //     mix_nonlinear_usp() for the drift) sets per species tau, chol, ktrot, qvib,
-//     erotexp, levexp and nlflag, and chi and gam if nlflag = 1, and
-//     for scheme USP alpha and b2, which mix_pack() stores
+//     erotexp, levexp, the internal decay factors arot, brot, b2vib and
+//     tauvupd, and nlflag, and chi and gam if nlflag = 1, and for
+//     scheme USP alpha and b2, which mix_pack() stores
 // a new model adds an enum value in both .cpp files, its keyword in
 //   the constructor, its class (single species or mixture) in init(),
 //   and its case in cell_coeffs() or mix_coeffs()
@@ -155,6 +156,11 @@ class CollideFP : public CollideVSS {
     int nlflag;                 // 1 if chi and gam are used
     int lowflag;                // 1 if tau is lowered for cooling,
                                 //   scheme first
+    double taui;                // relaxation time of the internal
+                                //   modes: tau before that lowering
+    double arot,brot;           // decay factors a, b of rotation
+    double b2vib,tauvupd;       // b^2 and relaxation time of the
+                                //   vibrational update
     double chi[6],gam[3];       // nonlinear drift coefficients
   };
 
@@ -167,9 +173,10 @@ class CollideFP : public CollideVSS {
        MS_R1,MS_R1Y,MS_R1Z,     // u^_i = <C^_i>
        MS_UNEW,MS_UNEWY,MS_UNEWZ,  // u^_i after the step
        MS_C2,                   // <C^2>
-       MS_TAU,                  // relaxation time
        MS_A,MS_B,               // decay factor a of C^ - u^, b = sqrt(1-a^2)
        MS_FN,                   // weight of the nonlinear drift
+       MS_AROT,MS_BROT,         // a and b of rotation
+       MS_B2VIB,MS_TAUVIB,      // b^2 and relaxation time of vibration
        MS_CHOL,                 // Cholesky factor of tau D_ij, 6 entries
        MS_KTROT=MS_CHOL+6,      // k T~_rot
        MS_QVIB,                 // exp(-theta_vib / T~_vib)
@@ -202,7 +209,7 @@ class CollideFP : public CollideVSS {
   void mix_production();
   void mix_coeffs_es(MixSpecies &);
   void mix_coeffs_usp(MixSpecies &);
-  void mix_internal(MixSpecies &, double);
+  void mix_internal(MixSpecies &, double, double, double);
   double theta_trap(double **, double);
   void mix_stress_trap();
   void mix_heat_trap();
