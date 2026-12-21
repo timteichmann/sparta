@@ -389,11 +389,28 @@ specific to SPARTA, is described below):
   species and the temperature exchange between them are integrated
   implicitly (backward Euler) over the timestep, and the relaxation
   temperature of each species is set so that the update makes the
-  exchange of the full timestep.  These choices agree
+  exchange and gives the heat of friction of the diffusion velocities of
+  the full timestep.  A species whose relaxation temperature comes out
+  negative keeps the change of its temperature through a non-negative
+  relaxation temperature or, if the update cannot cool it enough with
+  a relaxation temperature of zero, through a relaxation temperature of
+  zero and the relaxation time that makes its change, as for the decay
+  factor of the second-order scheme, and no nonlinear drift; `(Kim25a)
+  <#Kim25a>`_ drops the negative parts of the relaxation temperature
+  instead, which slows the cooling of a hot species with a long
+  relaxation time, as a heavy trace species in a light gas.  These
+  choices agree
   with `(Kim25a) <#Kim25a>`_ to first order in the timestep, conserve
   momentum and energy, and keep the model stable for timesteps of many
   mean collision times, for which the explicit update of `(Kim25a)
   <#Kim25a>`_ reverses the diffusion velocities.
+* In the energy that the friction between the species gives each of
+  them, Eq. (48) of `(Kim25a) <#Kim25a>`_, the product of the
+  diffusion velocities of two species is taken as the mean of the
+  products of the old velocity of one and the new velocity of the
+  other.  This agrees with the trapezoidal rule to second order in the
+  timestep and stays bounded for timesteps much longer than the decay
+  time of the diffusion velocities.
 * The energy exchange between the translational mode and the
   rotational and vibrational modes of all species over the timestep
   follows from the trapezoidal rule, as in the second-order scheme of

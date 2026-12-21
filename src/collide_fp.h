@@ -132,6 +132,8 @@ class CollideFP : public CollideVSS {
     double kvel[3];             // relaxation velocity K_i
     double unew[3];             // diffusion velocity after the step
     double ptrmix;              // species exchange part of ptr
+    double uke;                 // u^.K as a rate over dte: the change
+                                //   of u^2/2 over the step / dte
     double tdiff;               // dT^/dt from the diffusion velocities
     double dte;                 // effective time over which the
                                 //   relaxation toward ttil applies
@@ -151,6 +153,8 @@ class CollideFP : public CollideVSS {
     double etrexp;              // expected translational energy after
                                 //   the step, relative to vmix
     int nlflag;                 // 1 if chi and gam are used
+    int lowflag;                // 1 if tau is lowered for cooling,
+                                //   scheme first
     double chi[6],gam[3];       // nonlinear drift coefficients
   };
 
@@ -179,6 +183,7 @@ class CollideFP : public CollideVSS {
   double **nupair;              // collision frequencies nu(ab)
   double **fric;                // friction coefficients of P(C^_i)
   double **texch;               // temperature exchange coefficients
+  double **tdmat;               // tdiff_a = sum_b tdmat(ab) u^_a.u^_b
   double **smat;                // stress production psig_a = -smat(ab) sig_b
   double **hmat,**wmat;         // heat flux production pheat_a =
                                 //   -hmat(ab) hred_b - wmat(ab) u^_b

@@ -182,7 +182,7 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
   nmix = 0;
   msp = NULL;
   nupair = NULL;
-  fric = texch = smat = hmat = wmat = NULL;
+  fric = texch = tdmat = smat = hmat = wmat = NULL;
   fricmat = fricwork = fricrhs = fricsol = NULL;
 
   irregular = NULL;
@@ -215,6 +215,7 @@ CollideFP::~CollideFP()
   memory->destroy(nupair);
   memory->destroy(fric);
   memory->destroy(texch);
+  memory->destroy(tdmat);
   memory->destroy(smat);
   memory->destroy(hmat);
   memory->destroy(wmat);
@@ -272,6 +273,7 @@ void CollideFP::init()
     memory->destroy(nupair);
     memory->destroy(fric);
     memory->destroy(texch);
+    memory->destroy(tdmat);
     memory->destroy(smat);
     memory->destroy(hmat);
     memory->destroy(wmat);
@@ -284,6 +286,7 @@ void CollideFP::init()
     memory->create(nupair,nmix,nmix,"collide:nupair");
     memory->create(fric,nmix,nmix,"collide:fric");
     memory->create(texch,nmix,nmix,"collide:texch");
+    memory->create(tdmat,nmix,nmix,"collide:tdmat");
     memory->create(smat,nmix,nmix,"collide:smat");
     memory->create(hmat,nmix,nmix,"collide:hmat");
     memory->create(wmat,nmix,nmix,"collide:wmat");
