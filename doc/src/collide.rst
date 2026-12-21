@@ -306,7 +306,8 @@ style, a pair not listed in the file uses the arithmetic means of the
 parameters of its two species.
 After the update, the rotational and vibrational energy of each species
 and the total momentum and energy of the cell are corrected as for a
-single species.
+single species, after a correction of the translational energy of
+each species described below.
 
 The *model* keyword selects the kinetic model.  *fpm* is the model of
 a single species and the default for it; *esfpm* and *esfpm+* are
@@ -429,6 +430,15 @@ specific to SPARTA, is described below):
   omega and alpha of the species pair; `(Kim25a) <#Kim25a>`_ uses
   those of hard spheres for all molecules.  The terms quadratic in the
   temperature difference are those of `(Kim25a) <#Kim25a>`_.
+* Before the correction of the cell, the translational energy of each
+  species with at least two particles in the cell is set, by scaling
+  its velocities relative to its mean velocity, to its mean over the
+  random increments of the update.  The random increments of one
+  species then do not change the temperature of the others.  This
+  matters for species of very different masses, whose temperatures
+  equilibrate slowly: with the correction of the cell alone, the
+  temperature of a heavy species in a light one drifts away from that
+  of the production terms, the more so for fewer particles per cell.
 
 The *hybrid* keyword selects which cells use the Fokker-Planck model
 `(Kim24b) <#Kim24b>`_.  For *no*, which is the default, every cell with

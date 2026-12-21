@@ -261,7 +261,9 @@ void CollideFP::mix_moments(int icell, int np, double *crit)
    - mix_pack(): coefficients of the cell stored in mcoef
    - mix_advance(): stochastic update of the particles,
        Kim and Jun (2025a) Sec. V.A
-   - mix_correct(): conservative correction, Kim and Jun (2025a) Sec. V.B
+   - mix_correct(): correction of the translational energy of each
+       species, then the conservative correction of Kim and Jun (2025a)
+       Sec. V.B
    with random interpolation, collisions() calls mix_coeffs() for every
      cell first and mix_step() after the ghost exchange
 ------------------------------------------------------------------------- */
@@ -1228,6 +1230,8 @@ void CollideFP::mix_internal(MixSpecies &s, double b2)
      Kim and Jun (2024b) or (2025a)
    eold = translational energy relative to vmix, rotational and
      vibrational energy of the cell before the update
+   sets etrexp of each species, its expected translational energy
+     relative to vmix after the update
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_advance(int icell, int np, double *eold)
@@ -1253,6 +1257,7 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
     //   cell whose coefficients are used
 
     double npmin = MAX(2,MIN(nmin,s.np));
+    double eexp = 0.0;
 
     for (int n = 0; n < s.np; n++) {
       int m = s.first + n;
@@ -1302,12 +1307,20 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
       double g1 = random->gaussian();
       double g2 = random->gaussian();
       double *l = &b[MS_CHOL];
-      v[0] = vm[0] + unew[0] + ea*(ch[0]-r1[0]) + fn*nl[0] +
-        eb*(l[0]*g0);
-      v[1] = vm[1] + unew[1] + ea*(ch[1]-r1[1]) + fn*nl[1] +
-        eb*(l[1]*g0 + l[2]*g1);
-      v[2] = vm[2] + unew[2] + ea*(ch[2]-r1[2]) + fn*nl[2] +
-        eb*(l[3]*g0 + l[4]*g1 + l[5]*g2);
+      double vd[3];
+      for (int i = 0; i < 3; i++)
+        vd[i] = vm[i] + unew[i] + ea*(ch[i]-r1[i]) + fn*nl[i];
+      v[0] = vd[0] + eb*(l[0]*g0);
+      v[1] = vd[1] + eb*(l[1]*g0 + l[2]*g1);
+      v[2] = vd[2] + eb*(l[3]*g0 + l[4]*g1 + l[5]*g2);
+
+      // expected translational energy after the update, relative to
+      //   vmix of the own cell, for mix_correct()
+
+      double dd = 0.0, ll = 0.0;
+      for (int i = 0; i < 3; i++) dd += (vd[i]-vmix[i])*(vd[i]-vmix[i]);
+      for (int k = 0; k < 6; k++) ll += l[k]*l[k];
+      eexp += 0.5*s.mass*(dd + eb*eb*ll);
 
       // rotational energy, Milstein scheme, Kim and Jun (2025a) Eq. (110)
 
@@ -1331,6 +1344,7 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
         if (vibmode) vibmode[fplist[m]][0] = lev;
       }
     }
+    s.etrexp = eexp;
   }
 
   eold[0] = etrold;
@@ -1340,7 +1354,8 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
 
 /* ----------------------------------------------------------------------
    conservative correction of the cell after mix_advance(), Kim and Jun (2025a)
-     Sec. V.B
+     Sec. V.B, preceded by a correction of the translational energy of
+     each species to etrexp of mix_advance()
    eold = energies before the update, from mix_advance()
 ------------------------------------------------------------------------- */
 
@@ -1414,6 +1429,54 @@ void CollideFP::mix_correct(int np, double *eold)
     } else {
       for (int n = 0; n < s.np; n++)
         evibnew += particles[fplist[s.first+n]].evib;
+    }
+  }
+
+  // translation of each species: its thermal velocities, relative to
+  //   its mean, are scaled so that its translational energy relative to
+  //   vmix is the expected value etrexp of mix_advance(), the mean over
+  //   the Gaussian increments given the old velocities
+  // the increments of a species change its energy at random by a
+  //   fraction of order 1/sqrt(np) per step; the correction of all
+  //   species below would pass that change on to the other species,
+  //   and a species that exchanges energy slowly with the others, as a
+  //   heavy one with light ones, would accumulate it: its temperature
+  //   would random-walk away from that of the Boltzmann production
+  //   terms, and on average upwards, since the common scale factor,
+  //   the square root of the ratio of the target energy to a random
+  //   sum, is on average larger than at the mean of that sum; the
+  //   more so for fewer particles per cell; so each species keeps its
+  //   own energy, as each of its internal modes above
+  // SPARTA's own addition to the correction of Kim and Jun (2025a)
+  //   Sec. V.B, which then takes up the rest: the internal energy
+  //   release and the change of the mixture momentum
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    if (s.np < 2) continue;
+    double vbar[3] = {0.0,0.0,0.0};
+    for (int n = 0; n < s.np; n++) {
+      double *v = particles[fplist[s.first+n]].v;
+      vbar[0] += v[0];
+      vbar[1] += v[1];
+      vbar[2] += v[2];
+    }
+    for (int i = 0; i < 3; i++) vbar[i] /= s.np;
+    double eth = 0.0;
+    for (int n = 0; n < s.np; n++) {
+      double *v = particles[fplist[s.first+n]].v;
+      double dx = v[0]-vbar[0], dy = v[1]-vbar[1], dz = v[2]-vbar[2];
+      eth += 0.5*s.mass*(dx*dx + dy*dy + dz*dz);
+    }
+    double dvx = vbar[0]-vmix[0], dvy = vbar[1]-vmix[1],
+      dvz = vbar[2]-vmix[2];
+    double target = s.etrexp -
+      0.5*s.np*s.mass*(dvx*dvx + dvy*dvy + dvz*dvz);
+    if (target <= 0.0 || eth <= 0.0) continue;
+    double f = sqrt(target/eth);
+    for (int n = 0; n < s.np; n++) {
+      double *v = particles[fplist[s.first+n]].v;
+      for (int i = 0; i < 3; i++) v[i] = vbar[i] + f*(v[i]-vbar[i]);
     }
   }
 

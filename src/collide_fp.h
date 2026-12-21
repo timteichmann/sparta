@@ -38,7 +38,10 @@ namespace SPARTA_NS {
 //     production terms and the exchange between species, then the
 //     model function per species, and stores the coefficients of the
 //     cell in mcoef with mix_pack(); mix_step() then calls mix_advance(),
-//     which reads only mcoef, and mix_correct()
+//     which reads only mcoef of the coefficients and sets etrexp of
+//     each species, and mix_correct(), which scales the translational
+//     energy of each species to etrexp before the correction of the
+//     cell
 //   mix_production() also sets the ES parameters beta0 and tau0 of
 //     Kim and Jun (2025a), which set the step of the temperature
 //     exchange of scheme FIRST; a model with another relaxation time
@@ -143,6 +146,8 @@ class CollideFP : public CollideVSS {
     double ktrot;               // k T~_rot
     double qvib;                // exp(-theta_vib / T~_vib)
     double erotexp,levexp;      // expected means after the step
+    double etrexp;              // expected translational energy after
+                                //   the step, relative to vmix
     int nlflag;                 // 1 if chi and gam are used
     double chi[6],gam[3];       // nonlinear drift coefficients
   };
