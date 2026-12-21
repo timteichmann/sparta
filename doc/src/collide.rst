@@ -40,7 +40,8 @@ collide command
          ktau = cells with dt/tau_c > ktau use the Fokker-Planck model
          klambda = cells with dx/lambda > klambda use the Fokker-Planck model
        nmin value = N = cells with fewer than N particles use DSMC
-       interp value = no or random
+       interp value = no or random or poly N
+         N = order of the polynomial reconstruction, 2 or 4
 
 
 
@@ -54,6 +55,7 @@ collide command
    collide vss species all.vss relax variable
    collide fp air n2.vss
    collide fp air n2.vss hybrid 0.5 3.0 interp random
+   collide fp ar ar.vss interp poly 2
    collide fp air air.vss model esfpm+ hybrid 0.5 3.0
 
 **Description:**
@@ -530,6 +532,37 @@ used.  This extension of `(Kim24b) <#Kim24b>`_ to mixtures is specific
 to SPARTA.  The momentum and energy of each cell are corrected with
 its own values, as for a single species.
 
+For *poly*, available for a single species and not for axisymmetric
+models, the polynomial reconstruction of `(Kim24c) <#Kim24c>`_ is
+used: in each cell, the mean velocity, the relaxation temperature of
+the translational mode (the translational temperature for a monatomic
+gas) and the viscous stress per density are reconstructed as the
+tensor product of polynomials of order *N* in each dimension whose
+means over the cells of a stencil equal their cell values, and the
+particle update uses their values at the particle position.  The
+stencil holds *N* + 1 cells in each dimension, centred on the cell
+where possible and shifted toward the interior where cells are
+missing, as at a non-periodic box boundary.  A cell is missing from a
+stencil if it differs from the cell in size or position, is split or
+cut by surfaces, or has fewer than *nmin* particles; a dimension
+without a stencil of order 4 uses one of order 2, and one without a
+stencil of order 2, as in a box fewer than 3 cells wide that is not
+periodic along it, uses the cell values along it.  Particles in cells
+cut by surfaces use the values of their own cell.  The other
+coefficients of the update, and those of the rotational and
+vibrational modes, are those of the particle's own cell, and a
+particle whose reconstructed values give a diffusion matrix that is
+not positive definite uses the values of its own cell.  The momentum
+and energy of each cell are corrected with its own values.  The cell
+values of other processors are communicated on every timestep for the
+ghost cells within *N* cell sizes of the cells a processor owns, which
+requires a :doc:`global gridcut <global>` of at least *N* cell sizes
+or the default.  The treatment of missing cells inside the box, the
+lower order, the stencils rebuilt on every timestep, the internal
+modes and the positivity are specific to SPARTA.  `(Kim24c)
+<#Kim24c>`_ find *N* = 2 more accurate than 4 in a lid-driven cavity,
+because of the stencils at the walls.
+
 In DSMC cells, internal energy relaxation follows the Landau-Teller
 rates of the same collision numbers, since the *fp* style sets
 :doc:`collide\_modify <collide_modify>` *relax/select single* and
@@ -698,6 +731,19 @@ https://doi.org/10.1063/5.0258301.
 Fokker-Planck approach for modeling variable hard-sphere gas
 mixtures," AIP Advances, 10, 085219 (2020),
 https://doi.org/10.1063/5.0017289.
+
+.. _Kim24c:
+
+.. raw:: html
+
+   <span id="Kim24c"></span>
+
+
+
+**(Kim24c)** J. Kim, S. Kim, E. Jun, "A spatial interpolation for a
+stochastic particle Fokker-Planck model using a polynomial
+reconstruction," Physics of Fluids, 36, 127171 (2024),
+https://doi.org/10.1063/5.0247494.
 
 .. _Kim25b:
 

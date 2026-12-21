@@ -80,7 +80,9 @@ class CollideFP : public CollideVSS {
   int hybrid;           // 1 if cells switch between FP and DSMC
   double ktau,klambda;  // switching thresholds
   int nmin;             // cells with fewer particles use DSMC
-  int interp;           // 1 for random interpolation of cell coefficients
+  int interp;           // NOINTERP, RANDOM or POLY interpolation of
+                        //   cell coefficients
+  int porder;           // order of the polynomial reconstruction, 2 or 4
 
   int maxcell;          // allocated length of per-cell arrays
   double **coef;        // per-cell FP coefficients, owned + ghost cells
@@ -222,12 +224,26 @@ class CollideFP : public CollideVSS {
   void mix_correct(int, double *);
   int solve_linear(int, double *, double *, double *);
 
-  // ghost exchange for random interpolation
+  // ghost exchange for random and polynomial interpolation
 
   class Irregular *irregular;
   int maxsend,maxrecv;
   int *proclist;
   char *sbuf,*rbuf;
+
+  // polynomial reconstruction, Kim, Kim and Jun (2024)
+
+  int maxsten;          // (porder+1)^dimension, stencil cells per cell
+  int **sten;           // per owned cell: local indices of the stencil
+                        //   cells, x fastest
+  int **stenwin;        // per owned cell and dimension: first offset
+                        //   of the stencil in cell sizes plus its order,
+                        //   the window index of pw
+  int **stenord;        // per owned cell and dimension: order of the
+                        //   reconstruction, 0 for none (constant)
+  double pw[2][5][5][5];  // weights of order 2 (0) and 4 (1):
+                          //   w_r(xi) = sum_k pw[.][m][k][r] xi^k for the
+                          //   window starting at offset m - order
 
   void grow_fp_percell(int);
   void grow_fp_perparticle(int);
@@ -258,6 +274,11 @@ class CollideFP : public CollideVSS {
   void fp_update_cell(int, int);
   int target_cell(int, double *);
   void ghost_exchange();
+  void poly_init();
+  void poly_stencils();
+  int poly_build(int, int);
+  int poly_lookup(int, int *);
+  int poly_eval(int, double *, double *);
 
   double evib_level(double, double);
   double tvib_from_level(double, double);
