@@ -620,7 +620,16 @@ void CollideFP::mix_production()
       //   for hard spheres and vanish for Maxwell molecules except in the
       //   u^ terms; eg = 5 g - 2 is -1/3 for hard spheres and 0 for
       //   Maxwell molecules
-      // the terms quadratic in Delta theta are those of Kim and Jun (2025a)
+      // the terms quadratic in Delta theta are likewise those of the
+      //   collision integrals for any omega and alpha, from the second
+      //   derivative with respect to T_a at T_a = T_b, less what the
+      //   dependence of nu, theta_ab and Delta theta on T_a gives with
+      //   the equal temperature and the linear terms: zero in the stress,
+      //   and the hard sphere terms dq of Kim and Jun (2025a) Eq. (50)
+      //   times cqh in h and cqu in u^; cqh = cqu = 1 for hard spheres
+      //   (omega = 1/2, alpha = 1), and both vanish for Maxwell molecules,
+      //   whose production is linear in the moments; SPARTA's own
+      //   evaluation
 
       double kap = (pp.alpha+2.0)/(3.0*pp.alpha);
       double eg = 5.0*g - 2.0;
@@ -629,6 +638,8 @@ void CollideFP::mix_production()
       double dua = -kap*25.0*g*(4.0*muf-3.0)/(4.0*muf) + 10.0/3.0;
       double dub = kap*25.0*g*(4.0*muf-1.0)/(4.0*muf) - 10.0/3.0;
       double dq = 0.5*dth*dth/(8.0*muf);
+      double cqh = -3.0*kap*eg*(7.0*g-2.0)/g;
+      double cqu = -3.0*kap*eg;
 
       fric[a][b] = nu*5.0/(12.0*muf)*kap*h1;
       if (thab > 0.0)
@@ -661,14 +672,15 @@ void CollideFP::mix_production()
            4.0/3.0*(kap-1.0)*muf*(s.hred[i] - rr*t.hred[i]) +
            dth*(dha*s.hred[i] + dhb*rr*t.hred[i] +
                 dua*s.rho*thab*s.r1[i] + dub*s.rho*thab*t.r1[i]) -
-           dq*(s.hred[i] - rr*t.hred[i]) +
-           10.0*dq*s.rho*thab*(s.r1[i] - t.r1[i]));
+           cqh*dq*(s.hred[i] - rr*t.hred[i]) +
+           10.0*cqu*dq*s.rho*thab*(s.r1[i] - t.r1[i]));
 
       // pheat above as -hmat(ab) hred_b - wmat(ab) u^_b, for scheme usp
 
       if (scheme != USP || model != ESFPMPLUS) continue;
-      double c4 = kap*(5.0+27.0*muf)/12.0*h4 + 4.0/3.0*(kap-1.0)*muf - dq;
-      double c5 = kap*(25.0+5.0*muf)/6.0*h5 + 10.0*dq;
+      double c4 = kap*(5.0+27.0*muf)/12.0*h4 + 4.0/3.0*(kap-1.0)*muf -
+        cqh*dq;
+      double c5 = kap*(25.0+5.0*muf)/6.0*h5 + 10.0*cqu*dq;
       hmat[a][a] += nu*(2.0*s.prandtl + kap*2.5*h1*mr1 + c4 + dth*dha);
       hmat[a][b] += nu*rr*(-c4 + dth*dhb);
       wmat[a][a] += nu*s.rho*thab*(c5 + dth*dua);

@@ -446,11 +446,12 @@ specific to SPARTA, is described below):
   value.  This affects the momentum and temperature exchange between
   the species and the exchange parts of the stress and heat flux
   production; a single species is unchanged.
-* The terms of the stress and heat flux production that are linear in
-  the temperature difference of two species are evaluated for the
-  omega and alpha of the species pair; `(Kim25a) <#Kim25a>`_ uses
-  those of hard spheres for all molecules.  The terms quadratic in the
-  temperature difference are those of `(Kim25a) <#Kim25a>`_.
+* The terms of the stress and heat flux production that are linear or
+  quadratic in the temperature difference of two species are
+  evaluated for the omega and alpha of the species pair;
+  `(Kim25a) <#Kim25a>`_ uses those of hard spheres for all molecules.
+  The quadratic terms vanish in the stress, as for hard spheres, and
+  in all production terms for Maxwell molecules.
 * Before the correction of the cell, the translational energy of each
   species with at least two particles in the cell is set, by scaling
   its velocities relative to its mean velocity, to its mean over the
