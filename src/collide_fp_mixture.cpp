@@ -391,7 +391,7 @@ void CollideFP::mix_step(int icell, int np)
      the step
    sets per species: taurot, tauvib, crot, cvib, trot, tvib, wr, wv,
      derot, dlev, prandtl, beta0, sumnu, tau0, kheat, psig, smix, pheat,
-     tdiff, unew, kvel, dte, ptrmix, dthat, qstep, qint, ptr, uke, and
+     tdiff, unew, kvel, dte, ptrmix, dthat, qstep, qint, ptr, duu, and
      smat, hmat, wmat, tdmat
 ------------------------------------------------------------------------- */
 
@@ -808,10 +808,9 @@ void CollideFP::mix_production()
     s.qstep = qstep;
     s.qint = qstep/s.dte;
     s.ptr = s.ptrmix + 2.0*s.qint;
-    double u2 = s.r1[0]*s.r1[0] + s.r1[1]*s.r1[1] + s.r1[2]*s.r1[2];
-    double un2 = s.unew[0]*s.unew[0] + s.unew[1]*s.unew[1] +
-      s.unew[2]*s.unew[2];
-    s.uke = 0.5*(un2-u2)/s.dte;
+    for (int i = 0; i < 3; i++)
+      for (int j = i; j < 3; j++)
+        s.duu[SYM[i][j]] = (s.unew[i]*s.unew[j] - s.r1[i]*s.r1[j])/s.dte;
   }
 }
 
@@ -850,11 +849,11 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
   double dt = update->dt;
 
   // relaxation temperature, Kim and Jun (2025a) Eqs. (71), (73), (74)
-  // u^.K of Kim and Jun (2025a) Eq. (73) is replaced by uke, the change
-  //   of u^2/2 over the step per dte, as the exchange by ptrmix and Q by
-  //   qint in mix_production(), so that the update gives the species the
-  //   heat of friction of its diffusion velocity over the full step; it
-  //   agrees with Eq. (73) to first order in dt
+  // u^.K of Kim and Jun (2025a) Eq. (73) is replaced by duu_jj/2, the
+  //   change of u^2/2 over the step per dte, as the exchange by ptrmix
+  //   and Q by qint in mix_production(), so that the update gives the
+  //   species the heat of friction of its diffusion velocity over the
+  //   full step; it agrees with Eq. (73) to first order in dt
   // positivity: if T~_tr < 0, the species keeps the change of T_tr that
   //   the update with tau0 would give, ttarget below, through T~_tr >= 0
   //   and the tau of Eq. (77), or, if that cannot cool enough, through
@@ -865,8 +864,8 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
   //   cooling at the rate of the exchange
   // both are SPARTA's own choices
 
-  double uk = s.r1[0]*s.kvel[0] + s.r1[1]*s.kvel[1] + s.r1[2]*s.kvel[2];
-  double tmixterm = -s.tau0/(3.0*s.rgas)*s.uke +
+  double duukk = s.duu[0] + s.duu[1] + s.duu[2];
+  double tmixterm = -s.tau0/(6.0*s.rgas)*duukk +
     s.tau0/(6.0*s.rgas*s.rho)*s.ptrmix;
   double tintterm = s.tau0*s.qint/(3.0*s.rho*s.rgas);
   s.ttil = s.ttr + tmixterm + tintterm;
@@ -882,6 +881,10 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
   //   Eq. (91) for the shear stress, with Kim and Jun (2025a) Eq. (85),
   //   requires K<i u^j> + K<j u^i>, the traceless part of
   //   K_i u^_j + K_j u^_i, which is used here
+  // K_i u^_j + K_j u^_i is replaced by duu, as u^.K in ttil above, so
+  //   that the shear stress the update gives the diffusion velocities
+  //   over the full step is removed from sigma~; it agrees with
+  //   Eq. (75) to first order in dt; SPARTA's own choice
 
   double u2 = s.r1[0]*s.r1[0] + s.r1[1]*s.r1[1] + s.r1[2]*s.r1[2];
   double fac = -0.5*s.tau0/s.beta0;
@@ -890,7 +893,7 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
       int k = SYM[i][j];
       double d = (i == j) ? 1.0 : 0.0;
       double uu = s.r1[i]*s.r1[j] - d*u2/3.0;
-      double ku = s.kvel[i]*s.r1[j] + s.kvel[j]*s.r1[i] - d*2.0*uk/3.0;
+      double ku = s.duu[k] - d*duukk/3.0;
       s.sigt[k] = s.sig[k] - s.rho*uu/s.beta0 +
         fac*(s.rho*ku + s.smix[k]);
     }
@@ -1641,21 +1644,23 @@ void CollideFP::mix_nonlinear(MixSpecies &s)
   //   + 2 rho u^_i D_jj + 4 rho u^_j D_ij, Kim and Jun (2025a) Eq. (33)
   // P_Boltz(C^_i C^_j) = traceless Kim and Jun (2025a) Eq. (49)
   //   + delta_ij/3 Eq. (48)
-  // the trace ptr of Eq. (48) is shifted by 2 rho (u^.K - uke), the
-  //   difference between the diffusion velocity part 2 rho u^.K of
-  //   P_ESFPM and 2 rho uke of T~ in mix_coeffs_es(), so that the trace
-  //   of the right-hand side vanishes, and the drift adds no energy,
-  //   unless the positivity fixes of mix_coeffs_es() act
+  // the diffusion velocity part rho (K_i u^_j + K_j u^_i) of P_ESFPM is
+  //   taken as rho duu, the change of the update over the step, as in
+  //   ttil and sigt of mix_coeffs_es(); duu is per dte of tau0, so the
+  //   trace of the right-hand side vanishes, and the drift adds no
+  //   energy, for tau = tau0, that is unless Kim and Jun (2025a)
+  //   Eqs. (76)-(77) or the positivity fixes of mix_coeffs_es() lower tau
+  // the heat flux rows keep K = (u^(n+1) - u^)/dt, as set in
+  //   mix_production() in place of P(C^_i)/rho of Kim and Jun (2025a)
+  //   Eq. (70); SPARTA's own choice
 
-  double ptrk = s.ptr + 2.0*rho*(u[0]*s.kvel[0] + u[1]*s.kvel[1] +
-                                 u[2]*s.kvel[2] - s.uke);
   double rhs[9];
   for (int i = 0; i < 3; i++)
     for (int j = i; j < 3; j++) {
       int k = SYM[i][j];
       double pe = -2.0/tau*(ph[k] - rho*u[i]*u[j]) +
-        rho*(s.kvel[i]*u[j] + s.kvel[j]*u[i]) + 2.0*rho*d[k];
-      double pb = s.psig[k] + ((i == j) ? ptrk/3.0 : 0.0);
+        rho*s.duu[k] + 2.0*rho*d[k];
+      double pb = s.psig[k] + ((i == j) ? s.ptr/3.0 : 0.0);
       rhs[k] = pb - pe;
     }
   for (int i = 0; i < 3; i++) {

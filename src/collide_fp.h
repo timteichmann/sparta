@@ -132,8 +132,8 @@ class CollideFP : public CollideVSS {
     double kvel[3];             // relaxation velocity K_i
     double unew[3];             // diffusion velocity after the step
     double ptrmix;              // species exchange part of ptr
-    double uke;                 // u^.K as a rate over dte: the change
-                                //   of u^2/2 over the step / dte
+    double duu[6];              // change of u^_i u^_j over the step
+                                //   / dte, replaces K_i u^_j + K_j u^_i
     double tdiff;               // dT^/dt from the diffusion velocities
     double dte;                 // effective time over which the
                                 //   relaxation toward ttil applies

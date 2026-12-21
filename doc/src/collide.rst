@@ -390,12 +390,15 @@ specific to SPARTA, is described below):
   implicitly (backward Euler) over the timestep, and the relaxation
   temperature of each species is set so that the update makes the
   exchange and gives the heat of friction of the diffusion velocities of
-  the full timestep.  A species whose relaxation temperature comes out
-  negative keeps the change of its temperature through a non-negative
-  relaxation temperature or, if the update cannot cool it enough with
-  a relaxation temperature of zero, through a relaxation temperature of
-  zero and the relaxation time that makes its change, as for the decay
-  factor of the second-order scheme, and no nonlinear drift; `(Kim25a)
+  the full timestep; the relaxation shear stress likewise takes the
+  change of the products of the diffusion velocities over the
+  timestep, as does the nonlinear drift of ESFPM+.  A species whose
+  relaxation temperature comes out negative keeps the change of its
+  temperature through a non-negative relaxation temperature or, if the
+  update cannot cool it enough with a relaxation temperature of zero,
+  through a relaxation temperature of zero and the relaxation time that
+  makes its change, as for the decay factor of the second-order scheme,
+  and no nonlinear drift; `(Kim25a)
   <#Kim25a>`_ drops the negative parts of the relaxation temperature
   instead, which slows the cooling of a hot species with a long
   relaxation time, as a heavy trace species in a light gas.  These
