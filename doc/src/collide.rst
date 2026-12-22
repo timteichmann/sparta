@@ -538,36 +538,51 @@ used.  This extension of `(Kim24b) <#Kim24b>`_ to mixtures is specific
 to SPARTA.  The momentum and energy of each cell are corrected with
 its own values, as for a single species.
 
-For *poly*, available for a single species and not for axisymmetric
-models, the polynomial reconstruction of `(Kim24c) <#Kim24c>`_ is
+For *poly*, the polynomial reconstruction of `(Kim24c) <#Kim24c>`_ is
 used: in each cell, the mean velocity, the relaxation temperature of
 the translational mode (the translational temperature for a monatomic
-gas) and the viscous stress per density are reconstructed as the
-tensor product of polynomials of order *N* in each dimension whose
-means over the cells of a stencil equal their cell values, and the
-particle update uses their values at the particle position.  The
-stencil holds *N* + 1 cells in each dimension, centred on the cell
-where possible and shifted toward the interior where cells are
-missing, as at a non-periodic box boundary.  A cell is missing from a
-stencil if it differs from the cell in size or position, is split or
-cut by surfaces, or has fewer than *nmin* particles; a dimension
-without a stencil of order 4 uses one of order 2, and one without a
-stencil of order 2, as in a box fewer than 3 cells wide that is not
-periodic along it, uses the cell values along it.  Particles in cells
-cut by surfaces use the values of their own cell.  The other
-coefficients of the update, and those of the rotational and
-vibrational modes, are those of the particle's own cell, and a
-particle whose reconstructed values give a diffusion matrix that is
-not positive definite uses the values of its own cell.  The momentum
-and energy of each cell are corrected with its own values.  The cell
-values of other processors are communicated on every timestep for the
-ghost cells within *N* cell sizes of the cells a processor owns, which
-requires a :doc:`global gridcut <global>` of at least *N* cell sizes
-or the default.  The treatment of missing cells inside the box, the
-lower order, the stencils rebuilt on every timestep, the internal
-modes and the positivity are specific to SPARTA.  `(Kim24c)
-<#Kim24c>`_ find *N* = 2 more accurate than 4 in a lid-driven cavity,
-because of the stencils at the walls.
+gas), the viscous stress per density and the relaxation targets of the
+rotational and vibrational modes, their energies at the relaxation
+temperatures, are reconstructed as the tensor product of polynomials
+of order *N* in each dimension whose means over the cells of a stencil
+equal their cell values, and the particle update uses their values at
+the particle position.  For a mixture, the mean velocity of each
+species before and after the timestep, its diffusion matrix and the
+relaxation targets of its internal modes are reconstructed instead, as
+the diffusion matrix depends on the exchange with all other species; a
+species uses the values of its own cell if a cell of the stencil has
+fewer of its particles than the smaller of *nmin* and its number of
+particles in the own cell, but at least 2.  For an axisymmetric model,
+the reconstruction in the radial direction keeps the means over the
+cell volumes, which grow with the radius.  The stencil holds *N* + 1
+cells in each dimension, centred on the cell where possible and
+shifted toward the interior where cells are missing, as at a
+non-periodic box boundary.  A cell is missing from a stencil if it
+differs from the cell in size or position, is split or cut by
+surfaces, or has fewer than *nmin* particles; a dimension without a
+stencil of order 4 uses one of order 2, and one without a stencil of
+order 2, as in a box fewer than 3 cells wide that is not periodic
+along it, uses the cell values along it.  Particles in cells cut by
+surfaces use the values of their own cell.  The internal modes relax
+toward the reconstructed targets, since a relaxation toward the values
+of the own cell acts as a numerical heat conduction of first order in
+the cell size, which cools a shear flow at coarse resolution.  The
+other coefficients of the update are those of the particle's own cell.
+A particle whose reconstructed values give a diffusion matrix that is
+not positive definite uses the mean velocity and diffusion matrix of
+its own cell, and a negative reconstructed internal target is replaced
+by that of the own cell, as is, for a mixture, the target of a mode
+whose relaxation in the own cell is limited to keep its energy
+positive.  The momentum and energy of each cell are corrected with its
+own values.  The cell values of other processors are communicated on
+every timestep for the ghost cells within *N* cell sizes of the cells
+a processor owns, which requires a :doc:`global gridcut <global>` of
+at least *N* cell sizes or the default.  The treatment of missing
+cells inside the box, the lower order, the stencils rebuilt on every
+timestep, the internal modes, the positivity, mixtures and
+axisymmetric models are specific to SPARTA.  `(Kim24c) <#Kim24c>`_
+find *N* = 2 more accurate than 4 in a lid-driven cavity, because of
+the stencils at the walls.
 
 In DSMC cells, internal energy relaxation follows the Landau-Teller
 rates of the same collision numbers, since the *fp* style sets

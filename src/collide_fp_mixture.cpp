@@ -54,6 +54,7 @@ using namespace MathConst;
 
 enum{NONE,DISCRETE,SMOOTH};            // several files
 enum{FPM,ESFPM,ESFPMPLUS};             // same as collide_fp.cpp
+enum{NOINTERP,RANDOM,POLY};            // same as collide_fp.cpp
 enum{FIRST,USP};                       // same as collide_fp.cpp
 
 #define SMALL 1.0e-12
@@ -264,8 +265,9 @@ void CollideFP::mix_moments(int icell, int np, double *crit)
    - mix_correct(): correction of the translational energy of each
        species, then the conservative correction of Kim and Jun (2025a)
        Sec. V.B
-   with random interpolation, collisions() calls mix_coeffs() for every
-     cell first and mix_step() after the ghost exchange
+   with random or polynomial interpolation, collisions() calls
+     mix_coeffs() for every cell first and mix_step() after the ghost
+     exchange
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_update(int icell, int np)
@@ -348,7 +350,14 @@ void CollideFP::mix_pack(int icell)
     b[MS_BROT] = s.brot;
     b[MS_B2VIB] = s.b2vib;
     b[MS_TAUVIB] = s.tauvupd;
-    for (int k = 0; k < 6; k++) b[MS_CHOL+k] = s.chol[k];
+    double *l = s.chol;
+    for (int k = 0; k < 6; k++) b[MS_CHOL+k] = l[k];
+    b[MS_LAM] = l[0]*l[0];
+    b[MS_LAM+1] = l[1]*l[1] + l[2]*l[2];
+    b[MS_LAM+2] = l[3]*l[3] + l[4]*l[4] + l[5]*l[5];
+    b[MS_LAM+3] = l[0]*l[1];
+    b[MS_LAM+4] = l[0]*l[3];
+    b[MS_LAM+5] = l[1]*l[3] + l[2]*l[4];
     b[MS_KTROT] = s.ktrot;
     b[MS_QVIB] = s.qvib;
     if (s.nlflag) {
@@ -1351,6 +1360,11 @@ void CollideFP::mix_internal(MixSpecies &s, double a, double b2, double tau)
      centred on the means of the cell whose coefficients are used;
      this extension to mixtures is SPARTA's own, not part of
      Kim and Jun (2024b) or (2025a)
+   with polynomial interpolation, a particle uses the mean velocities of
+     its species before and after the step, tau D_ij, k T~_rot and q_vib
+     reconstructed at its position by poly_eval_mix(), Kim, Kim and Jun
+     (2024), and the other coefficients of its own cell; this
+     extension to mixtures is SPARTA's own
    eold = translational energy relative to vmix, rotational and
      vibrational energy of the cell before the update
    sets etrexp of each species, its expected translational energy
@@ -1369,6 +1383,7 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
 
   double etrold = 0.0, erotold = 0.0, evibold = 0.0;
   double *cown = mcoef[icell];
+  double wt[125];
 
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
@@ -1396,9 +1411,19 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
       evibold += p->evib;
 
       // coefficients of the own or the interpolation cell
+      // with polynomial interpolation, the mean velocity of the species
+      //   before and after the step, tau D_ij and the relaxation targets
+      //   k T~_rot and q_vib at the particle position from
+      //   poly_eval_mix(), the other coefficients of the own cell, as
+      //   for a single species; the own cell's values if a stencil cell
+      //   has fewer than npmin particles of the species, the velocity
+      //   ones also if tau D_ij is not positive definite, a target also
+      //   if it is negative or the own cell's is 0, as when
+      //   mix_internal() drains the mode with enlarged decay factors of
+      //   the own cell; SPARTA's own choices
 
       double *c = cown;
-      if (interp) {
+      if (interp == RANDOM) {
         int jcell = target_cell(icell,p->x);
         if (jcell >= 0 && jcell != icell && coefvalid[jcell] &&
             mcoef[jcell][boff+MS_NP] >= npmin) c = mcoef[jcell];
@@ -1409,6 +1434,24 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
       double *r1 = &b[MS_R1];
       double *unew = &b[MS_UNEW];
       double ch[3] = {v[0]-vm[0], v[1]-vm[1], v[2]-vm[2]};
+
+      // val = reconstructed mean velocity of the species before and
+      //   after the step, tau D_ij, k T~_rot and q_vib, lpoly the
+      //   Cholesky factor of tau D_ij
+
+      double val[14], lpoly[6];
+      double *l = &b[MS_CHOL];
+      double ktr = b[MS_KTROT], q = b[MS_QVIB];
+      int usepoly = 0;
+      if (interp == POLY && poly_weights(icell,p->x,wt) &&
+          poly_eval_mix(icell,boff,wt,npmin,val)) {
+        if (b[MS_KTROT] > 0.0 && val[12] >= 0.0) ktr = val[12];
+        if (b[MS_QVIB] > 0.0 && val[13] >= 0.0) q = val[13];
+        if (cholesky3(&val[6],lpoly)) {
+          usepoly = 1;
+          l = lpoly;
+        }
+      }
 
       // velocity, Hepp's scheme, Kim and Jun (2025a) Eq. (108), or for
       //   scheme usp Kim and Jun (2025b) Eq. (14) with the alpha of
@@ -1429,10 +1472,13 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
       double g0 = random->gaussian();
       double g1 = random->gaussian();
       double g2 = random->gaussian();
-      double *l = &b[MS_CHOL];
       double vd[3];
-      for (int i = 0; i < 3; i++)
-        vd[i] = vm[i] + unew[i] + ea*(ch[i]-r1[i]) + fn*nl[i];
+      if (usepoly)
+        for (int i = 0; i < 3; i++)
+          vd[i] = val[3+i] + ea*(v[i]-val[i]) + fn*nl[i];
+      else
+        for (int i = 0; i < 3; i++)
+          vd[i] = vm[i] + unew[i] + ea*(ch[i]-r1[i]) + fn*nl[i];
       v[0] = vd[0] + eb*(l[0]*g0);
       v[1] = vd[1] + eb*(l[1]*g0 + l[2]*g1);
       v[2] = vd[2] + eb*(l[3]*g0 + l[4]*g1 + l[5]*g2);
@@ -1448,7 +1494,7 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
       // rotational energy, Milstein scheme, Kim and Jun (2025a) Eq. (110)
 
       if (s.xirot) {
-        double ktr = MAX(b[MS_KTROT],0.0);
+        ktr = MAX(ktr,0.0);
         double g = random->gaussian();
         double ar = b[MS_AROT], br = b[MS_BROT];
         double r = sqrt(MAX(p->erot,0.0))*ar + sqrt(0.5*ktr)*br*g;
@@ -1463,9 +1509,8 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
       if (s.vibflag) {
         int lev;
         if (scheme == USP)
-          lev = vib_tauleap(lev_old[m],b[MS_QVIB],b[MS_B2VIB],
-                            b[MS_TAUVIB]);
-        else lev = vib_ssa(lev_old[m],b[MS_QVIB],b[MS_TAUVIB],dt);
+          lev = vib_tauleap(lev_old[m],q,b[MS_B2VIB],b[MS_TAUVIB]);
+        else lev = vib_ssa(lev_old[m],q,b[MS_TAUVIB],dt);
         p->evib = lev*kthetav;
         if (vibmode) vibmode[fplist[m]][0] = lev;
       }

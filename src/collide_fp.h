@@ -32,8 +32,8 @@ namespace SPARTA_NS {
 //     anisotropic diffusion (see collide_fp.cpp) from the cell
 //     properties of cell_props(), for the time integration set by
 //     scheme (FIRST or USP); fp_update_cell(), the conservative
-//     correction and interp random (entries below NGHOST) use only
-//     that vector
+//     correction and interp random and poly (entries below NGHOST)
+//     use only that vector
 // - mixture: mix_coeffs() calls mix_production() for the Boltzmann
 //     production terms and the exchange between species, then the
 //     model function per species, and stores the coefficients of the
@@ -185,7 +185,9 @@ class CollideFP : public CollideVSS {
        MS_NL,                   // 1 if chi and gam are used
        MS_CHI,                  // chi_ij, 6 entries
        MS_GAM=MS_CHI+6,         // gamma_i, 3 entries
-       MS_N=MS_GAM+3};
+       MS_LAM=MS_GAM+3,         // tau D_ij = L L^T of MS_CHOL, 6 entries,
+                                //   for interp poly
+       MS_N=MS_LAM+6};
 
   int nmix;                     // # of species in the collision mixture
   MixSpecies *msp;              // per mixture species, current cell
@@ -244,6 +246,8 @@ class CollideFP : public CollideVSS {
   double pw[2][5][5][5];  // weights of order 2 (0) and 4 (1):
                           //   w_r(xi) = sum_k pw[.][m][k][r] xi^k for the
                           //   window starting at offset m - order
+  double **pwr;         // per owned cell of an axisymmetric model: the
+                        //   radial weights pw of its stencil in y
 
   void grow_fp_percell(int);
   void grow_fp_perparticle(int);
@@ -275,10 +279,14 @@ class CollideFP : public CollideVSS {
   int target_cell(int, double *);
   void ghost_exchange();
   void poly_init();
+  void poly_invert(int, int, double, double (*)[5]);
   void poly_stencils();
   int poly_build(int, int);
   int poly_lookup(int, int *);
+  int poly_weights(int, double *, double *);
   int poly_eval(int, double *, double *);
+  int poly_eval_mix(int, int, double *, double, double *);
+  double qvib_from_level(double);
 
   double evib_level(double, double);
   double tvib_from_level(double, double);

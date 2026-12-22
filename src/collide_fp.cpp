@@ -61,7 +61,7 @@ enum{CONSTANT,VARIABLE};               // same as CollideVSS
 enum{PERIODIC,OUTFLOW,REFLECT,SURFACE,AXISYM};  // same as Domain
 enum{FIRST,USP};                       // same as collide_fp_mixture.cpp
 enum{FPM,ESFPM,ESFPMPLUS};             // same as collide_fp_mixture.cpp
-enum{NOINTERP,RANDOM,POLY};
+enum{NOINTERP,RANDOM,POLY};            // same as collide_fp_mixture.cpp
 
 // layout of the per-cell coefficient vector
 // entries 0 to NGHOST-1 are communicated to ghost cells
@@ -70,12 +70,12 @@ enum{NOINTERP,RANDOM,POLY};
 enum{C_VX,C_VY,C_VZ,      // mean velocity
      C_RTREL,             // R T^rel of Lambda
      C_S0,                // Pi_ij - RT delta_ij = sigma_ij/rho, 6 entries
-     NPOLY=C_S0+6,
+     C_KTROT=C_S0+6,      // k T_rot^rel (energy)
+     C_QVIB,              // exp(-theta_vib / T_vib^rel)
+     NPOLY,
      C_A=NPOLY,           // decay factor of thermal velocity per step
      C_B,                 // sqrt(1 - C_A^2)
      C_L00,C_L10,C_L11,C_L20,C_L21,C_L22,  // Cholesky factor of Lambda
-     C_KTROT,             // k T_rot^rel (energy)
-     C_QVIB,              // exp(-theta_vib / T_vib^rel)
      C_TAU,               // model relaxation time tau
      NGHOST,
      C_EROT=NGHOST,       // expected mean rotational energy after step
@@ -211,6 +211,7 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
 
   maxsten = 0;
   sten = stenwin = stenord = NULL;
+  pwr = NULL;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -236,6 +237,7 @@ CollideFP::~CollideFP()
   memory->destroy(sten);
   memory->destroy(stenwin);
   memory->destroy(stenord);
+  memory->destroy(pwr);
   delete [] msp;
   memory->destroy(nupair);
   memory->destroy(fric);
@@ -288,12 +290,6 @@ void CollideFP::init()
                "several species");
   if (mixture->nspecies == 1 && mixmodel)
     error->all(FLERR,"Collide fp mixture model used with a single species");
-  if (interp == POLY && mixture->nspecies > 1)
-    error->all(FLERR,"Collide fp interp poly is not available for "
-               "several species");
-  if (interp == POLY && domain->axisymmetric)
-    error->all(FLERR,"Collide fp interp poly is not available for "
-               "axisymmetric models");
 
   // default scheme: usp for a single species, first for a mixture
 
@@ -395,8 +391,8 @@ void CollideFP::collisions()
       fpmode[icell] = 1;
     else fpmode[icell] = 0;
 
-    // without random interpolation the mixture model shares no
-    //   coefficients between cells, so its cells are updated here with
+    // without interpolation the mixture model shares no coefficients
+    //   between cells, so its cells are updated here with
     //   the moments just computed; with it, the coefficients of every
     //   cell with at least nmin particles are stored first, as for a
     //   single species
@@ -409,7 +405,8 @@ void CollideFP::collisions()
 
   nmodecell = nlocal;
 
-  // random interpolation finds cells by their IDs in the grid hash
+  // random and polynomial interpolation find cells by their IDs in
+  //   the grid hash
 
   if (interp) {
     if (!grid->hashfilled) grid->rehash();
@@ -901,11 +898,16 @@ void CollideFP::fp_update_cell(int icell, int np)
   //   particle position from the reconstruction of poly_eval(), and
   //   Lambda from them with nu of the own cell; a and b stay those of
   //   the own cell, Kim, Kim and Jun (2024) Sec. III C
-  // the internal modes keep the values of the own cell, as Kim, Kim and
-  //   Jun (2024) treats a monatomic gas, and a particle whose Lambda is
-  //   not positive definite, which the reconstruction does not
-  //   guarantee, keeps U and Lambda of the own cell; SPARTA's own
-  //   choices
+  // the relaxation targets k T_rot^rel and q_vib of the internal modes
+  //   are reconstructed the same way, as the relaxation toward the
+  //   value of the own cell acts as a numerical heat conduction of
+  //   first order in the cell size; a and b of the own cell; Kim, Kim
+  //   and Jun (2024) treats a monatomic gas, so this is SPARTA's own
+  //   extension
+  // a particle whose Lambda is not positive definite, which the
+  //   reconstruction does not guarantee, keeps U and Lambda of the own
+  //   cell, and one whose reconstructed k T_rot^rel or target level is
+  //   negative keeps that of the own cell; SPARTA's own choices
 
   double val[NPOLY],lpoly[6];
 
@@ -921,8 +923,12 @@ void CollideFP::fp_update_cell(int icell, int np)
     double b = c[C_B];
     double *cu = &c[C_VX];
     double *cl = &c[C_L00];
+    double ktr = c[C_KTROT];
+    double q = c[C_QVIB];
 
     if (interp == POLY && poly_eval(icell,p->x,val)) {
+      if (val[C_KTROT] >= 0.0) ktr = val[C_KTROT];
+      if (val[C_QVIB] >= 0.0) q = val[C_QVIB];
       double nu = c[C_NU];
       double lam[6];
       for (int k = 0; k < 6; k++)
@@ -948,7 +954,7 @@ void CollideFP::fp_update_cell(int icell, int np)
     //   Kim and Jun (2025b) Eq. (22)
 
     if (xirot) {
-      double ktr = MAX(c[C_KTROT],0.0);
+      ktr = MAX(ktr,0.0);
       double g = random->gaussian();
       double s = sqrt(MAX(p->erot,0.0))*a + sqrt(0.5*ktr)*b*g;
       p->erot = 0.5*(xirot-1)*ktr*b*b + s*s;
@@ -958,7 +964,6 @@ void CollideFP::fp_update_cell(int icell, int np)
 
     if (vibflag) {
       int lev = lev_old[i];
-      double q = c[C_QVIB];
 
       if (scheme == FIRST) {
 
@@ -1287,47 +1292,69 @@ void CollideFP::poly_init()
     memory->create(stenord,maxcell,3,"collide:stenord");
   }
 
+  memory->destroy(pwr);
+  pwr = NULL;
+  if (domain->axisymmetric && maxcell)
+    memory->create(pwr,maxcell,25,"collide:pwr");
+
   for (int ip = 0; ip < 2; ip++) {
     int n = (ip == 0) ? 2 : 4;
-    for (int mi = 0; mi <= n; mi++) {
-      int m = mi - n;
-      double lmat[5][10];
-      for (int r = 0; r <= n; r++) {
-        double o = m + r;
-        for (int k = 0; k <= n; k++) {
-          lmat[r][k] = (pow(o+0.5,k+1) - pow(o-0.5,k+1)) / (k+1);
-          lmat[r][n+1+k] = (r == k) ? 1.0 : 0.0;
-        }
+    for (int mi = 0; mi <= n; mi++) poly_invert(n,mi-n,-1.0,pw[ip][mi]);
+  }
+}
+
+/* ----------------------------------------------------------------------
+   weights W of the one-dimensional reconstruction of order N on the
+     window [M, M+N] of offsets: W[k][r] = (L^-1)_kr
+   planar, Eta < 0: Kim, Kim and Jun (2024) Eqs. (17)-(20),
+     L_rk = ((o_r+1/2)^(k+1) - (o_r-1/2)^(k+1)) / (k+1), o_r = M + r,
+     the mean of xi^k over cell r
+   radial, Eta >= 0: the mean of xi^k over cell r weighted by the
+     radius r = h (Eta + xi), Eta = radius of the own cell centre in
+     cell sizes h, as the volume of an axisymmetric cell grows with r,
+     L_rk = int xi^k (Eta + xi) dxi / int (Eta + xi) dxi;
+     SPARTA's own extension of Kim, Kim and Jun (2024)
+   Gauss-Jordan elimination with partial pivoting
+------------------------------------------------------------------------- */
+
+void CollideFP::poly_invert(int n, int m, double eta, double (*w)[5])
+{
+  double lmat[5][10];
+  for (int r = 0; r <= n; r++) {
+    double o = m + r;
+    for (int k = 0; k <= n; k++) {
+      double i1 = (pow(o+0.5,k+1) - pow(o-0.5,k+1)) / (k+1);
+      if (eta < 0.0) lmat[r][k] = i1;
+      else {
+        double i2 = (pow(o+0.5,k+2) - pow(o-0.5,k+2)) / (k+2);
+        lmat[r][k] = (eta*i1 + i2) / (eta + o);
       }
-
-      // Gauss-Jordan elimination with partial pivoting
-
-      for (int col = 0; col <= n; col++) {
-        int piv = col;
-        for (int r = col+1; r <= n; r++)
-          if (fabs(lmat[r][col]) > fabs(lmat[piv][col])) piv = r;
-        if (piv != col)
-          for (int k = 0; k < 2*(n+1); k++) {
-            double tmp = lmat[col][k];
-            lmat[col][k] = lmat[piv][k];
-            lmat[piv][k] = tmp;
-          }
-        double inv = 1.0/lmat[col][col];
-        for (int k = 0; k < 2*(n+1); k++) lmat[col][k] *= inv;
-        for (int r = 0; r <= n; r++) {
-          if (r == col) continue;
-          double f = lmat[r][col];
-          for (int k = 0; k < 2*(n+1); k++) lmat[r][k] -= f*lmat[col][k];
-        }
-      }
-
-      // pw[k][r] = (L^-1)_kr
-
-      for (int k = 0; k <= n; k++)
-        for (int r = 0; r <= n; r++)
-          pw[ip][mi][k][r] = lmat[k][n+1+r];
+      lmat[r][n+1+k] = (r == k) ? 1.0 : 0.0;
     }
   }
+
+  for (int col = 0; col <= n; col++) {
+    int piv = col;
+    for (int r = col+1; r <= n; r++)
+      if (fabs(lmat[r][col]) > fabs(lmat[piv][col])) piv = r;
+    if (piv != col)
+      for (int k = 0; k < 2*(n+1); k++) {
+        double tmp = lmat[col][k];
+        lmat[col][k] = lmat[piv][k];
+        lmat[piv][k] = tmp;
+      }
+    double inv = 1.0/lmat[col][col];
+    for (int k = 0; k < 2*(n+1); k++) lmat[col][k] *= inv;
+    for (int r = 0; r <= n; r++) {
+      if (r == col) continue;
+      double f = lmat[r][col];
+      for (int k = 0; k < 2*(n+1); k++) lmat[r][k] -= f*lmat[col][k];
+    }
+  }
+
+  for (int k = 0; k <= n; k++)
+    for (int r = 0; r <= n; r++)
+      w[k][r] = lmat[k][n+1+r];
 }
 
 /* ----------------------------------------------------------------------
@@ -1453,6 +1480,15 @@ int CollideFP::poly_build(int icell, int nmax)
     stenwin[icell][d] = win[d] + ord[d];
     stenord[icell][d] = ord[d];
   }
+
+  // radial weights of an axisymmetric cell, see poly_invert()
+
+  if (domain->axisymmetric && ord[1]) {
+    double *lo = grid->cells[icell].lo;
+    double *hi = grid->cells[icell].hi;
+    double eta = 0.5*(lo[1]+hi[1]) / (hi[1]-lo[1]);
+    poly_invert(ord[1],win[1],eta,(double (*)[5]) pwr[icell]);
+  }
   return 1;
 }
 
@@ -1502,13 +1538,13 @@ int CollideFP::poly_lookup(int icell, int *off)
 }
 
 /* ----------------------------------------------------------------------
-   cell values U, R T^rel and sigma/rho (entries 0 to NPOLY-1 of coef)
-     at position X in owned cell Icell from its polynomial reconstruction,
-     Kim, Kim and Jun (2024) Sec. III C, written to Val
-   return 0 if the cell has no stencil
+   weights Wt of the cells of the stencil of owned cell Icell, in the
+     order of sten[icell], of the polynomial reconstruction of Kim, Kim
+     and Jun (2024) Secs. III A-B at position X
+   return the # of stencil cells, 0 if the cell has no stencil
 ------------------------------------------------------------------------- */
 
-int CollideFP::poly_eval(int icell, double *x, double *val)
+int CollideFP::poly_weights(int icell, double *x, double *wt)
 {
   int *ord = stenord[icell];
   if (!ord[0] && !ord[1] && !ord[2]) return 0;
@@ -1528,6 +1564,7 @@ int CollideFP::poly_eval(int icell, double *x, double *val)
     if (!n) continue;
     double xi = (x[d] - 0.5*(lo[d]+hi[d])) / (hi[d]-lo[d]);
     double (*c)[5] = pw[n == 4][stenwin[icell][d]];
+    if (d == 1 && domain->axisymmetric) c = (double (*)[5]) pwr[icell];
     for (int r = 0; r <= n; r++) {
       double s = c[n][r];
       for (int k = n-1; k >= 0; k--) s = s*xi + c[k][r];
@@ -1536,18 +1573,90 @@ int CollideFP::poly_eval(int icell, double *x, double *val)
     nd[d] = n+1;
   }
 
-  for (int q = 0; q < NPOLY; q++) val[q] = 0.0;
-  int *st = sten[icell];
   int idx = 0;
   for (int rz = 0; rz < nd[2]; rz++)
     for (int ry = 0; ry < nd[1]; ry++) {
       double wyz = w[1][ry]*w[2][rz];
-      for (int rx = 0; rx < nd[0]; rx++) {
-        double wt = w[0][rx]*wyz;
-        double *c = coef[st[idx++]];
-        for (int q = 0; q < NPOLY; q++) val[q] += wt*c[q];
-      }
+      for (int rx = 0; rx < nd[0]; rx++) wt[idx++] = w[0][rx]*wyz;
     }
+  return idx;
+}
+
+/* ----------------------------------------------------------------------
+   cell values U, R T^rel, sigma/rho, k T_rot^rel and q_vib (entries 0
+     to NPOLY-1 of coef) at position X in owned cell Icell from its
+     polynomial reconstruction, Kim, Kim and Jun (2024) Sec. III C,
+     q_vib via qvib_from_level(), written to Val
+   return 0 if the cell has no stencil
+------------------------------------------------------------------------- */
+
+int CollideFP::poly_eval(int icell, double *x, double *val)
+{
+  double wt[125];
+  int nw = poly_weights(icell,x,wt);
+  if (!nw) return 0;
+
+  for (int q = 0; q < NPOLY; q++) val[q] = 0.0;
+  int *st = sten[icell];
+  for (int k = 0; k < nw; k++) {
+    double *c = coef[st[k]];
+    for (int q = 0; q < C_QVIB; q++) val[q] += wt[k]*c[q];
+    val[C_QVIB] += wt[k]*c[C_QVIB]/(1.0-c[C_QVIB]);
+  }
+  val[C_QVIB] = qvib_from_level(val[C_QVIB]);
+  return 1;
+}
+
+/* ----------------------------------------------------------------------
+   q_vib = l/(1+l) of a reconstructed mean target level L, -1 if L < 0
+   q_vib is reconstructed through l = q_vib/(1-q_vib), the target
+     vibrational energy in quanta, so that the cell means of the target
+     energy are kept and q_vib < 1; SPARTA's own choice
+------------------------------------------------------------------------- */
+
+double CollideFP::qvib_from_level(double l)
+{
+  if (l < 0.0) return -1.0;
+  return l/(1.0+l);
+}
+
+/* ----------------------------------------------------------------------
+   reconstruction for mixture species block Boff of mcoef in owned cell
+     Icell with the weights Wt of poly_weights(): the mean velocity of
+     the species before the step, vmix + u^, after it, vmix + u^new,
+     tau D_ij, k T~_rot and q_vib, written to Val (3 + 3 + 6 + 2
+     entries), q_vib via qvib_from_level()
+   return 0 if a stencil cell has fewer than Npmin particles of the
+     species
+   Kim, Kim and Jun (2024) treats a single monatomic gas, whose
+     reconstructed U, T and sigma/rho give tau D_ij with nu of the own
+     cell; for a mixture, tau D_ij of Kim and Jun (2025a) Eq. (66)
+     depends on the production terms of all species, so tau D_ij itself
+     is reconstructed; SPARTA's own choice, as the reconstruction of the
+     relaxation targets of the internal modes
+------------------------------------------------------------------------- */
+
+int CollideFP::poly_eval_mix(int icell, int boff, double *wt, double npmin,
+                             double *val)
+{
+  int *ord = stenord[icell];
+  int nw = (ord[0]+1)*(ord[1]+1)*(ord[2]+1);
+  int *st = sten[icell];
+
+  for (int q = 0; q < 14; q++) val[q] = 0.0;
+  for (int k = 0; k < nw; k++) {
+    double *c = mcoef[st[k]];
+    double *b = &c[boff];
+    if (b[MS_NP] < npmin) return 0;
+    for (int i = 0; i < 3; i++) {
+      val[i] += wt[k]*(c[MH_VX+i] + b[MS_R1+i]);
+      val[3+i] += wt[k]*(c[MH_VX+i] + b[MS_UNEW+i]);
+    }
+    for (int q = 0; q < 6; q++) val[6+q] += wt[k]*b[MS_LAM+q];
+    val[12] += wt[k]*b[MS_KTROT];
+    val[13] += wt[k]*b[MS_QVIB]/(1.0-b[MS_QVIB]);
+  }
+  val[13] = qvib_from_level(val[13]);
   return 1;
 }
 
@@ -1744,6 +1853,7 @@ void CollideFP::grow_fp_percell(int n)
     memory->grow(sten,maxcell,maxsten,"collide:sten");
     memory->grow(stenwin,maxcell,3,"collide:stenwin");
     memory->grow(stenord,maxcell,3,"collide:stenord");
+    if (domain->axisymmetric) memory->grow(pwr,maxcell,25,"collide:pwr");
   }
   for (int i = old; i < maxcell; i++) {
     fpmode[i] = -1;
