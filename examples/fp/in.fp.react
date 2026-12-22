@@ -1,0 +1,65 @@
+################################################################################
+# dissociation of O2 and N2 in air with the Fokker-Planck mixture model
+# case of Basov et al. (2025), Phys. Fluids 37, 066126,
+#   doi:10.1063/5.0271908, Sec. III C 2: N2, O2, NO, N and O of equal number
+#   density at 10000 K in a periodic box, 10 reactions
+# compare the number densities with their Fig. 7, the temperature with Fig. 9
+# differences: ESFPM instead of their model, pairs of particles that react
+#   with the TCE probability instead of single particles at the Arrhenius
+#   rate, constant relaxation collision numbers (see air5.species), 10000
+#   particles
+# to compare with DSMC, use collide vss air air5.vss, and add relax/select
+#   single relax/correct yes to collide_modify, the defaults of collide fp
+#
+# Note:
+#  - The "comm/sort" option to the "global" command is used to match MPI runs.
+# The "comm/sort" option should not be used for production runs.
+################################################################################
+
+seed	    	    12345
+dimension   	    3
+global              gridcut 0.0 comm/sort yes
+
+boundary	    p p p
+create_box  	    0 1e-5 0 1e-5 0 1e-5
+create_grid 	    1 1 1
+balance_grid        rcb cell
+
+species		    air5.species N2 O2 NO N O
+mixture		    air N2 O2 NO N O vstream 0.0 0.0 0.0 temp 10000.0 &
+                    trot 10000.0 tvib 10000.0
+global              nrho 1.0E23 fnum 1.0E4
+
+collide		    fp air air5.vss
+collide_modify      vibrate discrete rotate smooth
+react		    tce air5.tce
+
+create_particles    air n 0 twopass
+
+# v_ttr = translational-rotational temperature
+# v_n* = number densities in 1e22/m^3
+# v_nn, v_no = number of N and O atoms, conserved by the reactions
+# v_etot = thermal energy and energy of formation, conserved by them
+
+compute             n count N2 O2 NO N O
+variable            nN2 equal c_n[1]*1.0E4/1.0E-15/1.0E22
+variable            nO2 equal c_n[2]*1.0E4/1.0E-15/1.0E22
+variable            nNO equal c_n[3]*1.0E4/1.0E-15/1.0E22
+variable            nN equal c_n[4]*1.0E4/1.0E-15/1.0E22
+variable            nO equal c_n[5]*1.0E4/1.0E-15/1.0E22
+variable            nn equal 2*c_n[1]+c_n[3]+c_n[4]
+variable            no equal 2*c_n[2]+c_n[3]+c_n[5]
+
+compute             K ke/particle
+compute             KS reduce sum c_K
+compute             E reduce sum erot evib
+variable            nmol equal c_n[1]+c_n[2]+c_n[3]
+variable            ttr equal (c_KS+c_E[1])/1.380649e-23/(1.5*np+v_nmol)
+variable            eform equal 7.805E-19*c_n[4]+4.0985E-19*c_n[5]+1.4735E-19*c_n[3]
+variable            etot equal c_KS+c_E[1]+c_E[2]+v_eform
+
+stats		    50
+stats_style	    step np nreact v_ttr v_nN2 v_nO2 v_nNO v_nN v_nO v_nn v_no v_etot
+
+timestep 	    1e-8
+run 		    1000

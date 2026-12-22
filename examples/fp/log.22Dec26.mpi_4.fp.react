@@ -1,0 +1,166 @@
+SPARTA (27 Aug 2026)
+Running on 4 MPI task(s)
+################################################################################
+# dissociation of O2 and N2 in air with the Fokker-Planck mixture model
+# case of Basov et al. (2025), Phys. Fluids 37, 066126,
+#   doi:10.1063/5.0271908, Sec. III C 2: N2, O2, NO, N and O of equal number
+#   density at 10000 K in a periodic box, 10 reactions
+# compare the number densities with their Fig. 7, the temperature with Fig. 9
+# differences: ESFPM instead of their model, pairs of particles that react
+#   with the TCE probability instead of single particles at the Arrhenius
+#   rate, constant relaxation collision numbers (see air5.species), 10000
+#   particles
+# to compare with DSMC, use collide vss air air5.vss, and add relax/select
+#   single relax/correct yes to collide_modify, the defaults of collide fp
+#
+# Note:
+#  - The "comm/sort" option to the "global" command is used to match MPI runs.
+# The "comm/sort" option should not be used for production runs.
+################################################################################
+
+seed	    	    12345
+dimension   	    3
+global              gridcut 0.0 comm/sort yes
+
+boundary	    p p p
+create_box  	    0 1e-5 0 1e-5 0 1e-5
+Created orthogonal box = (0 0 0) to (1e-05 1e-05 1e-05)
+create_grid 	    1 1 1
+WARNING: Could not acquire nearby ghost cells b/c grid partition is not clumped (/home/teichmann/sparta/src/grid.cpp:498)
+Created 1 child grid cells
+  CPU time = 0.00132801 secs
+  create/ghost percent = 88.0879 11.9121
+balance_grid        rcb cell
+Balance grid migrated 0 cells
+  CPU time = 0.00105541 secs
+  reassign/sort/migrate/ghost percent = 76.5405 0.241424 3.51457 19.7035
+
+species		    air5.species N2 O2 NO N O
+mixture		    air N2 O2 NO N O vstream 0.0 0.0 0.0 temp 10000.0                     trot 10000.0 tvib 10000.0
+global              nrho 1.0E23 fnum 1.0E4
+
+collide		    fp air air5.vss
+collide_modify      vibrate discrete rotate smooth
+react		    tce air5.tce
+
+create_particles    air n 0 twopass
+Created 10000 particles
+  CPU time = 0.00353396 secs
+
+# v_ttr = translational-rotational temperature
+# v_n* = number densities in 1e22/m^3
+# v_nn, v_no = number of N and O atoms, conserved by the reactions
+# v_etot = thermal energy and energy of formation, conserved by them
+
+compute             n count N2 O2 NO N O
+variable            nN2 equal c_n[1]*1.0E4/1.0E-15/1.0E22
+variable            nO2 equal c_n[2]*1.0E4/1.0E-15/1.0E22
+variable            nNO equal c_n[3]*1.0E4/1.0E-15/1.0E22
+variable            nN equal c_n[4]*1.0E4/1.0E-15/1.0E22
+variable            nO equal c_n[5]*1.0E4/1.0E-15/1.0E22
+variable            nn equal 2*c_n[1]+c_n[3]+c_n[4]
+variable            no equal 2*c_n[2]+c_n[3]+c_n[5]
+
+compute             K ke/particle
+compute             KS reduce sum c_K
+compute             E reduce sum erot evib
+variable            nmol equal c_n[1]+c_n[2]+c_n[3]
+variable            ttr equal (c_KS+c_E[1])/1.380649e-23/(1.5*np+v_nmol)
+variable            eform equal 7.805E-19*c_n[4]+4.0985E-19*c_n[5]+1.4735E-19*c_n[3]
+variable            etot equal c_KS+c_E[1]+c_E[2]+v_eform
+
+stats		    50
+stats_style	    step np nreact v_ttr v_nN2 v_nO2 v_nNO v_nN v_nO v_nn v_no v_etot
+
+timestep 	    1e-8
+run 		    1000
+Memory usage per proc in Mbytes:
+  particles (ave,min,max) = 0.390625 0 1.5625
+  grid      (ave,min,max) = 0.435669 0.0762939 1.51379
+  surf      (ave,min,max) = 0 0 0
+  modify    (ave,min,max) = 0 0 0
+  total     (ave,min,max) = 0.826294 0.0762939 3.07629
+Step Np Nreact v_ttr v_nN2 v_nO2 v_nNO v_nN v_nO v_nn v_no v_etot 
+       0    10000        0    9966.2611        1.979        2.007        2.002            2        2.012         7960         8028 6.2858606e-15 
+      50    10716        9      8140.58        1.977        1.293        2.002        2.004         3.44         7960         8028 6.2858606e-15 
+     100    10983        2    7478.8027        1.975        1.028        2.002        2.008         3.97         7960         8028 6.2858606e-15 
+     150    11140        4    7097.7147        1.975        0.871        2.002        2.008        4.284         7960         8028 6.2858606e-15 
+     200    11239        4    6866.9919        1.975        0.772        2.002        2.008        4.482         7960         8028 6.2858606e-15 
+     250    11303        1    6722.3682        1.975        0.708        2.002        2.008         4.61         7960         8028 6.2858606e-15 
+     300    11355        2    6612.0292        1.975        0.656        2.002        2.008        4.714         7960         8028 6.2858606e-15 
+     350    11398        0    6517.4478        1.975        0.613        2.002        2.008          4.8         7960         8028 6.2858606e-15 
+     400    11440        0    6422.2171        1.974        0.572        2.002         2.01        4.882         7960         8028 6.2858606e-15 
+     450    11473        0    6352.1499        1.974        0.539        2.002         2.01        4.948         7960         8028 6.2858606e-15 
+     500    11500        0    6294.8351        1.974        0.512        2.002         2.01        5.002         7960         8028 6.2858606e-15 
+     550    11524        1    6246.1782        1.974        0.488        2.002         2.01         5.05         7960         8028 6.2858606e-15 
+     600    11550        0    6192.4068        1.974        0.462        2.002         2.01        5.102         7960         8028 6.2858606e-15 
+     650    11565        0     6165.084        1.974        0.447        2.002         2.01        5.132         7960         8028 6.2858606e-15 
+     700    11584        0    6129.9222        1.974        0.428        2.002         2.01         5.17         7960         8028 6.2858606e-15 
+     750    11607        1    6083.2736        1.974        0.405        2.002         2.01        5.216         7960         8028 6.2858606e-15 
+     800    11624        0    6050.0901        1.974        0.388        2.002         2.01         5.25         7960         8028 6.2858606e-15 
+     850    11639        1    6022.2411        1.974        0.373        2.002         2.01         5.28         7960         8028 6.2858606e-15 
+     900    11650        0    6002.3525        1.974        0.362        2.002         2.01        5.302         7960         8028 6.2858606e-15 
+     950    11662        0    5981.5928        1.974         0.35        2.002         2.01        5.326         7960         8028 6.2858606e-15 
+    1000    11678        0    5951.1902        1.974        0.334        2.002         2.01        5.358         7960         8028 6.2858606e-15 
+Loop time of 4.73145 on 4 procs for 1000 steps with 11678 particles
+Performance: 211.352 timesteps/s, 2.468 Mparticle-step/s
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Move    | 0.00051326 | 0.44044    | 1.7601     | 114.8 |  9.31
+Coll    | 0.00074599 | 0.73005    | 2.9178     | 147.8 | 15.43
+Sort    | 0.00011261 | 0.0085757  | 0.033907   |  15.8 |  0.18
+Comm    | 0.001158   | 0.0013323  | 0.0016129  |   0.5 |  0.03
+Modify  | 0          | 0          | 0          |   0.0 |  0.00
+Output  | 0.005242   | 0.04867    | 0.063185   |  11.4 |  1.03
+MPI Sync| 0.012416   | 3.5022     | 4.6655     | 107.7 | 74.02
+Other   |            | 0.0002066  |            |       |  0.00
+
+Particle moves    = 11394589 (11.4M)
+Cells touched     = 56882524 (56.9M)
+Particle comms    = 0 (0K)
+Boundary collides = 0 (0K)
+Boundary exits    = 0 (0K)
+SurfColl checks   = 0 (0K)
+SurfColl occurs   = 0 (0K)
+Surf reactions    = 0 (0K)
+Collide attempts  = 0 (0K)
+Collide occurs    = 0 (0K)
+Reactions         = 1678 (1.68K)
+Particles stuck   = 0
+Axisymm bad moves = 0
+
+Particle-moves/CPUsec/proc: 602067
+Particle-moves/step: 11394.6
+Cell-touches/particle/step: 4.99206
+Particle comm iterations/step: 1
+Particle fraction communicated: 0
+Particle fraction colliding with boundary: 0
+Particle fraction exiting boundary: 0
+Surface-checks/particle/step: 0
+Surface-collisions/particle/step: 0
+Surf-reactions/particle/step: 0
+Collision-attempts/particle/step: 0
+Collisions/particle/step: 0
+Reactions/particle/step: 0.000147263
+
+Gas reaction tallies:
+  style tce #-of-reactions 10
+  reaction O2 + N --> O + O + N: 468
+  reaction O2 + NO --> O + O + NO: 169
+  reaction O2 + N2 --> O + O + N2: 162
+  reaction O2 + O2 --> O + O + O2: 83
+  reaction O2 + O --> O + O + O: 791
+  reaction N2 + O --> N + N + O: 3
+  reaction N2 + N --> N + N + N: 2
+
+Particles: 2919.5 ave 11678 max 0 min
+Histogram: 3 0 0 0 0 0 0 0 0 1
+Cells:      0.25 ave 1 max 0 min
+Histogram: 3 0 0 0 0 0 0 0 0 1
+GhostCell: 0 ave 0 max 0 min
+Histogram: 4 0 0 0 0 0 0 0 0 0
+EmptyCell: 0 ave 0 max 0 min
+Histogram: 4 0 0 0 0 0 0 0 0 0
+WARNING: TCE reaction probability exceeded 1.0 during this run, e.g. at reaction O2 + N --> O + O + N: the Arrhenius rates exceed the collision rate at some collision energies, where the reactions of those reactants are under-sampled in proportion to their probabilities; this is independent of timestep and fnum (/home/teichmann/sparta/src/react_tce.cpp:106)
