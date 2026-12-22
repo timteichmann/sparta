@@ -550,7 +550,12 @@ cell, or in a cell with fewer than *nmin* particles, the particle
 uses the values of its own cell.  Particles in cells cut by surfaces
 always use the values of their own cell.  Values of cells owned by
 other processors are communicated on every timestep, for the ghost
-cells that touch the cells a processor owns.  For the mixture model,
+cells within half the size of the largest cell a processor owns.  If
+the point lies beyond the ghost cells, the particle uses the values of
+its own cell; on a grid with neighboring cells that differ in size by
+more than a factor of 2, set the :doc:`global gridcut <global>` to at
+least half the size of the coarser ones, or use its default, to avoid
+this.  For the mixture model,
 each particle uses the values of its own species in that cell, or
 those of its own cell if that cell has fewer particles of its species
 than 2 or than its own cell has, up to *nmin*; for *esfpm+* the

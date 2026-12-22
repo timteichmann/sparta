@@ -1264,8 +1264,8 @@ int CollideFP::target_cell(int icell, double *x)
 
 /* ----------------------------------------------------------------------
    copy the coefficients of owned cells to the ghost cells of other procs
-     that touch this proc's owned cells, for random interpolation, or
-     lie within the reach of a stencil, for polynomial interpolation
+     within the reach of the pseudo-move, for random interpolation, or of
+     a stencil, for polynomial interpolation
    the first NGHOST entries of coef, or the first mghost of mcoef for
      the mixture model
    each proc requests its ghost cells from their owners, which reply
@@ -1283,15 +1283,19 @@ void CollideFP::ghost_exchange()
   double bblo[3],bbhi[3];
   bblo[0] = bblo[1] = bblo[2] = BIG;
   bbhi[0] = bbhi[1] = bbhi[2] = -BIG;
+  double reach[3] = {0.0,0.0,0.0};
   for (int icell = 0; icell < nlocal; icell++)
     for (int d = 0; d < 3; d++) {
+      if (interp == RANDOM)
+        reach[d] = MAX(reach[d],0.5*(cells[icell].hi[d]-cells[icell].lo[d]));
       bblo[d] = MIN(bblo[d],cells[icell].lo[d]);
       bbhi[d] = MAX(bbhi[d],cells[icell].hi[d]);
     }
 
-  // requests for unsplit ghost cells that touch the bounding box,
-  //   also across periodic boundaries, or for interp poly lie within
-  //   porder of their own sizes of it, the reach of a stencil
+  // requests for unsplit ghost cells within reach of the bounding box,
+  //   also across periodic boundaries: half the size of the largest owned
+  //   cell, the reach of target_cell(), or for interp poly porder of
+  //   their own sizes, the reach of a stencil
   // a ghost cell that only touches the owned cells has nsurf = -1, its
   //   surfaces are not known here, so the owner checks for surfaces
 
@@ -1315,7 +1319,7 @@ void CollideFP::ghost_exchange()
             if (shift[d] && domain->bflag[2*d] != PERIODIC) {ok = 0; break;}
             double glo = cells[g].lo[d] + shift[d]*domain->prd[d];
             double ghi = cells[g].hi[d] + shift[d]*domain->prd[d];
-            double eps = SMALL*domain->prd[d];
+            double eps = SMALL*domain->prd[d] + reach[d];
             if (interp == POLY) eps += porder*(ghi-glo);
             if (ghi < bblo[d]-eps || glo > bbhi[d]+eps) {ok = 0; break;}
           }
