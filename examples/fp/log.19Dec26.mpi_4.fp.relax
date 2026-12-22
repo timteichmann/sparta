@@ -22,12 +22,12 @@ Created orthogonal box = (0 0 0) to (0.0001 0.0001 0.0001)
 create_grid 	    1 1 1
 WARNING: Could not acquire nearby ghost cells b/c grid partition is not clumped (/home/teichmann/sparta/src/grid.cpp:498)
 Created 1 child grid cells
-  CPU time = 0.000643772 secs
-  create/ghost percent = 96.1898 3.8102
+  CPU time = 0.000934764 secs
+  create/ghost percent = 95.4134 4.58661
 balance_grid        rcb cell
 Balance grid migrated 0 cells
-  CPU time = 0.000203335 secs
-  reassign/sort/migrate/ghost percent = 74.8396 0.930976 9.18533 15.0441
+  CPU time = 0.000371312 secs
+  reassign/sort/migrate/ghost percent = 59.5763 0.407743 11.604 28.412
 
 species		    n2.species N2
 mixture		    air N2 vstream 0.0 0.0 0.0 temp 16000.0                     trot 12000.0 tvib 8000.0
@@ -38,7 +38,7 @@ collide_modify      vibrate discrete rotate smooth
 
 create_particles    air n 0
 Created 19999 particles
-  CPU time = 0.00381303 secs
+  CPU time = 0.00652615 secs
 
 compute             T thermal/grid all all temp
 compute             E grid all all erot evib
@@ -62,38 +62,38 @@ Memory usage per proc in Mbytes:
   total     (ave,min,max) = 1.21694 0.0762939 4.63888
 Step Np c_R[1] v_trot v_tvib v_etot 
        0    19999    15943.894    12060.422    8003.5967 1.1710956e-14 
-      20    19999    13566.277     13717.25    9936.0406 1.1710956e-14 
-      40    19999    13166.836    13260.562    11001.069 1.1710956e-14 
-      60    19999    12930.715    12987.031    11633.439 1.1710956e-14 
-      80    19999    12789.756    12823.427    12011.031 1.1710956e-14 
-     100    19999     12705.15    12725.479     12237.34 1.1710956e-14 
-     120    19999    12654.526    12666.738    12372.863 1.1710956e-14 
-     140    19999     12623.82    12631.215    12454.947 1.1710956e-14 
-     160    19999    12605.414    12609.941    12504.127 1.1710956e-14 
-     180    19999    12594.346    12597.046    12533.804 1.1710956e-14 
-     200    19999    12587.996    12589.545    12550.931 1.1710956e-14 
-     220    19999    12584.168    12585.006    12561.275 1.1710956e-14 
-     240    19999    12581.701    12582.302    12567.719 1.1710956e-14 
-     260    19999    12580.175    12580.545    12571.788 1.1710956e-14 
-     280    19999    12579.571    12579.597    12573.654 1.1710956e-14 
-     300    19999    12578.772    12578.941    12575.519 1.1710956e-14 
-Loop time of 2.00324 on 4 procs for 300 steps with 19999 particles
-Performance: 149.757 timesteps/s, 2.995 Mparticle-step/s
+      20    19999    13566.245    13717.297    9936.0406 1.1710956e-14 
+      40    19999    13166.725    13260.559    11001.239 1.1710956e-14 
+      60    19999    12930.703    12986.881    11633.609 1.1710956e-14 
+      80    19999    12789.621    12823.461      12011.2 1.1710956e-14 
+     100    19999    12705.091      12725.4     12237.51 1.1710956e-14 
+     120    19999    12654.467    12666.657    12373.032 1.1710956e-14 
+     140    19999    12623.824    12631.207    12454.947 1.1710956e-14 
+     160    19999     12605.61    12609.983    12503.788 1.1710956e-14 
+     180    19999    12594.685    12597.211    12533.125 1.1710956e-14 
+     200    19999    12587.896    12589.527      12551.1 1.1710956e-14 
+     220    19999    12584.009    12584.906    12561.614 1.1710956e-14 
+     240    19999    12581.543    12582.033    12568.227 1.1710956e-14 
+     260    19999    12579.901    12580.281    12572.467 1.1710956e-14 
+     280    19999    12579.251    12579.402    12574.332 1.1710956e-14 
+     300    19999    12578.572    12578.734    12576.027 1.1710956e-14 
+Loop time of 3.0855 on 4 procs for 300 steps with 19999 particles
+Performance: 97.229 timesteps/s, 1.944 Mparticle-step/s
 
 MPI task timing breakdown:
 Section |  min time  |  avg time  |  max time  |%varavg| %total
 ---------------------------------------------------------------
-Move    | 9.1738e-05 | 0.031431   | 0.12541    |  30.6 |  1.57
-Coll    | 0.00011864 | 0.46385    | 1.855      | 117.9 | 23.16
-Sort    | 2.5078e-05 | 0.0035578  | 0.014152   |  10.3 |  0.18
-Comm    | 0.00020537 | 0.00025207 | 0.00033882 |   0.0 |  0.01
+Move    | 0.00026493 | 0.044566   | 0.17745    |  36.3 |  1.44
+Coll    | 0.00038996 | 0.7185     | 2.8727     | 146.7 | 23.29
+Sort    | 5.9413e-05 | 0.0051713  | 0.020489   |  12.3 |  0.17
+Comm    | 0.00062281 | 0.00070641 | 0.0008995  |   0.0 |  0.02
 Modify  | 0          | 0          | 0          |   0.0 |  0.00
-Output  | 0.0056831  | 0.076157   | 0.099667   |  14.7 |  3.80
-MPI Sync| 0.0025805  | 1.428      | 1.9031     |  68.9 | 71.28
-Other   |            | 4.15e-05   |            |       |  0.00
+Output  | 0.0078692  | 0.10984    | 0.14389    |  17.8 |  3.56
+MPI Sync| 0.0059279  | 2.2066     | 2.9403     |  85.5 | 71.52
+Other   |            | 9.843e-05  |            |       |  0.00
 
 Particle moves    = 5999700 (6M)
-Cells touched     = 8801448 (8.8M)
+Cells touched     = 8800599 (8.8M)
 Particle comms    = 0 (0K)
 Boundary collides = 0 (0K)
 Boundary exits    = 0 (0K)
@@ -106,9 +106,9 @@ Reactions         = 0 (0K)
 Particles stuck   = 0
 Axisymm bad moves = 0
 
-Particle-moves/CPUsec/proc: 748748
+Particle-moves/CPUsec/proc: 486121
 Particle-moves/step: 19999
-Cell-touches/particle/step: 1.46698
+Cell-touches/particle/step: 1.46684
 Particle comm iterations/step: 1
 Particle fraction communicated: 0
 Particle fraction colliding with boundary: 0
