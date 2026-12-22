@@ -445,6 +445,11 @@ specific to SPARTA, is described below):
   drops the exchange instead, which keeps a mode that relaxes much
   faster than the translation of its species, as the rotation of a
   heavy species in a light gas, from releasing its energy.
+* For the first-order scheme, where the positivity of the diffusion
+  tensor raises the ellipsoidal statistical parameter and shortens the
+  relaxation time, `(Kim25a) <#Kim25a>`_, Eqs. (76)-(77), the relaxation
+  temperature is taken for the shortened time, so that the species still
+  makes the temperature change of the unlimited one.
 * The energy released by the rotational and vibrational modes goes to
   the translation of the species in proportion to their number
   densities, so that all species take the same change of temperature,

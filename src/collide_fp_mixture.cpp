@@ -60,6 +60,7 @@ enum{FIRST,USP};                       // same as collide_fp.cpp
 #define SMALL 1.0e-12
 #define BIG 1.0e300
 #define PDFRAC (1.0-1.0e-8)  // beta at most this fraction of its bound
+#define NBISECT 40   // bisections for beta at its bound
 #define NLMIN 10     // fewest particles of a species for ESFPM+ drift
 #define NLMAX 0.2    // largest relative velocity change by the drift
 
@@ -889,26 +890,18 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
   //   and Q by qint in mix_production(), so that the update gives the
   //   species the heat of friction of its diffusion velocity over the
   //   full step; it agrees with Eq. (73) to first order in dt
-  // positivity: if T~_tr < 0, the species keeps the change of T_tr that
-  //   the update with tau0 would give, ttarget below, through T~_tr >= 0
-  //   and the tau of Eq. (77), or, if that cannot cool enough, through
-  //   T~_tr = 0 and a tau lowered to make the change, as the decay factor
-  //   of mix_coeffs_usp(); the fix of Kim and Jun (2025a) Sec. V.E drops
-  //   the negative T~_mix or T~_int instead, which keeps a hot species
-  //   whose tau is long, as a heavy trace species in a light gas, from
-  //   cooling at the rate of the exchange
+  // ttarget = T_tr after the step from the update with tau0; if the bound
+  //   on beta below changes tau, T~_tr is taken so that the update still
+  //   ends at ttarget, since a T~_tr made for tau0 would give a species
+  //   up to (1-beta0)/(1-beta) times its heat
   // both are SPARTA's own choices
 
   double duukk = s.duu[0] + s.duu[1] + s.duu[2];
   double tmixterm = -s.tau0/(6.0*s.rgas)*duukk +
     s.tau0/(6.0*s.rgas*s.rho)*s.ptrmix;
   double tintterm = s.tau0*s.qint/(3.0*s.rho*s.rgas);
-  s.ttil = s.ttr + tmixterm + tintterm;
-  double ttarget = -1.0;
-  if (s.ttil < 0.0) {
-    ttarget = MAX(s.ttr - expm1(-2.0*dt/s.tau0)*(s.ttil - s.ttr),0.0);
-    s.ttil = 0.0;
-  }
+  double ttarget = s.ttr - expm1(-2.0*dt/s.tau0)*(tmixterm + tintterm);
+  ttarget = MAX(ttarget,0.0);
 
   // relaxation shear stress, Kim and Jun (2025a) Eqs. (72), (75)
   // the K term of Kim and Jun (2025a) Eq. (75) is printed as
@@ -934,38 +927,58 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
     }
 
   // beta and tau, Kim and Jun (2025a) Eqs. (76)-(77)
+  // beta = MAX(beta0,-R T~_tr rho/lmax), with T~_tr from ttarget and tau,
+  //   which depends on beta: the bound is the root of
+  //   f = beta lmax/rho + R T~_tr(beta) in beta0 < beta < 0, by bisection
   // PDFRAC keeps beta within the bound, where tau D is singular and
   //   roundoff would decide whether it can be factorized
-
-  double lmax = eigmax3(s.sigt)/s.rho;
-  double rt = s.rgas*s.ttil;
-  s.beta = s.beta0;
-  if (lmax > 0.0) s.beta = MAX(s.beta0,-PDFRAC*rt/lmax);
-  s.tau = s.taui = 2.0*(1.0-s.beta)/s.sumnu;
-
-  // a species with T~_tr < 0 above: T_tr(n+1) = a2 T_tr + (1-a2) T~_tr
-  //   = ttarget with a2 = exp(-2 dt/tau); T~_tr >= 0 from it if the tau
-  //   of Eq. (77) cools enough, else T~_tr = 0, tau from a2 T_tr =
-  //   ttarget and beta from tau; beta of Eq. (76) at T~_tr = 0 keeps
-  //   tau D positive semidefinite for the raised T~_tr
+  // if T~_tr < 0 even for beta = 0, the shortest tau of Eq. (77), the
+  //   species cannot cool to ttarget: T~_tr = 0 and tau is lowered to
+  //   a2 T_tr = ttarget, a2 = exp(-2 dt/tau), beta from tau, as the decay
+  //   factor of mix_coeffs_usp(); the fix of Kim and Jun (2025a) Sec. V.E
+  //   drops the negative T~_mix or T~_int instead, which keeps a hot
+  //   species whose tau is long, as a heavy trace species in a light gas,
+  //   from cooling at the rate of the exchange
   // the internal modes keep taui, the tau of Eq. (77), so that the
   //   lowering does not change the decay factors of their update, which
   //   set how fast their distribution relaxes and how much energy they
-  //   can lose per step; SPARTA's own choice
+  //   can lose per step
+  // SPARTA's own choices
 
+  double lmax = MAX(eigmax3(s.sigt)/s.rho,0.0);
+  double dtr = ttarget - s.ttr;
   s.lowflag = 0;
-  if (ttarget >= 0.0 && s.ttr > 0.0) {
-    double b2 = -expm1(-2.0*dt/s.tau);
-    double a2t = ttarget/s.ttr;
-    if (a2t >= 1.0-b2) {
-      s.ttil = MAX(s.ttr + (ttarget-s.ttr)/b2,0.0);
-      rt = s.rgas*s.ttil;
-    } else {
-      s.tau = -2.0*dt/log(MAX(a2t,SMALL));
-      s.beta = 1.0 - 0.5*s.tau*s.sumnu;
-      s.lowflag = 1;
-    }
+  s.beta = s.beta0;
+  s.tau = s.tau0;
+  s.ttil = s.ttr - dtr/expm1(-2.0*dt/s.tau);
+
+  if (s.beta*lmax + PDFRAC*s.rgas*s.ttil < 0.0) {
+    double lo = s.beta0;
+    double hi = 0.0;
+    s.beta = 0.0;
+    s.tau = 2.0/s.sumnu;
+    s.ttil = s.ttr - dtr/expm1(-2.0*dt/s.tau);
+    if (s.ttil >= 0.0) {
+      for (int iter = 0; iter < NBISECT; iter++) {
+        double mid = 0.5*(lo+hi);
+        double taumid = 2.0*(1.0-mid)/s.sumnu;
+        double tmid = s.ttr - dtr/expm1(-2.0*dt/taumid);
+        if (mid*lmax + PDFRAC*s.rgas*tmid >= 0.0) {
+          hi = s.beta = mid;
+          s.tau = taumid;
+          s.ttil = tmid;
+        } else lo = mid;
+      }
+    } else s.lowflag = 1;
   }
+  s.taui = s.tau;
+
+  if (s.lowflag) {
+    s.ttil = 0.0;
+    s.tau = -2.0*dt/log(MAX(ttarget/s.ttr,SMALL));
+    s.beta = 1.0 - 0.5*s.tau*s.sumnu;
+  }
+  double rt = s.rgas*s.ttil;
 
   // tau D_ij = R T~ delta_ij + beta sigma~_ij / rho, Kim and Jun (2025a)
   //   Eq. (66), and its Cholesky factor; isotropic if not positive definite
@@ -1751,10 +1764,11 @@ void CollideFP::mix_nonlinear(MixSpecies &s)
   //   + delta_ij/3 Eq. (48)
   // the diffusion velocity part rho (K_i u^_j + K_j u^_i) of P_ESFPM is
   //   taken as rho duu, the change of the update over the step, as in
-  //   ttil and sigt of mix_coeffs_es(); duu is per dte of tau0, so the
-  //   trace of the right-hand side vanishes, and the drift adds no
-  //   energy, for tau = tau0, that is unless Kim and Jun (2025a)
-  //   Eqs. (76)-(77) or the positivity fixes of mix_coeffs_es() lower tau
+  //   ttil and sigt of mix_coeffs_es()
+  // the trace of the right-hand side is removed, so that the drift adds
+  //   no energy: T~_tr already gives the species its change of T_tr over
+  //   the step for any tau, while ptr and duu are per dte of tau0, so
+  //   that the trace vanishes by itself only for tau = tau0
   // the heat flux rows keep K = (u^(n+1) - u^)/dt, as set in
   //   mix_production() in place of P(C^_i)/rho of Kim and Jun (2025a)
   //   Eq. (70); SPARTA's own choice
@@ -1768,13 +1782,19 @@ void CollideFP::mix_nonlinear(MixSpecies &s)
       double pb = s.psig[k] + ((i == j) ? s.ptr/3.0 : 0.0);
       rhs[k] = pb - pe;
     }
+  double tr3 = (rhs[0] + rhs[1] + rhs[2])/3.0;
+  for (int k = 0; k < 3; k++) rhs[k] -= tr3;
+
+  // the heat flux rows are moments about vmix, to which a trace 3 tr3 of
+  //   the rows above adds 2 u_j tr3 delta_ij + 3 u_i tr3 = 5 u_i tr3
+
   for (int i = 0; i < 3; i++) {
     double pe = -6.0*qh[i]/tau + phkk*(s.kvel[i] + u[i]/tau);
     for (int j = 0; j < 3; j++)
       pe += 2.0*ph[SYM[i][j]]*(s.kvel[j] + u[j]/tau) +
         4.0*rho*u[j]*d[SYM[i][j]];
     pe += 2.0*rho*u[i]*dkk;
-    rhs[6+i] = s.pheat[i] - pe;
+    rhs[6+i] = s.pheat[i] - pe - 5.0*u[i]*tr3;
   }
 
   // the drift changes a velocity by up to wn |N| over the step,
