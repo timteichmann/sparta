@@ -207,6 +207,14 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
   fric = texch = tdmat = smat = hmat = wmat = NULL;
   fricmat = fricwork = fricrhs = fricsol = NULL;
 
+  nchan = 0;
+  chan = NULL;
+  chemw = NULL;
+  chemlist = NULL;
+  nmixchem = 0;
+  chemused = NULL;
+  nused = maxused = 0;
+
   irregular = NULL;
   maxsend = maxrecv = 0;
   proclist = NULL;
@@ -253,6 +261,7 @@ CollideFP::~CollideFP()
   memory->destroy(fricwork);
   memory->destroy(fricrhs);
   memory->destroy(fricsol);
+  chem_free();
   delete irregular;
 }
 
@@ -330,14 +339,16 @@ void CollideFP::init()
     if (nmix > 1) memory->create(mcoef,maxcell,mncoef,"collide:mcoef");
   }
 
+  chem_init();
+
   if (interp && !irregular) irregular = new Irregular(sparta);
   if (interp == POLY) poly_init();
 }
 
 /* ----------------------------------------------------------------------
    one step of collisions in all owned cells
-   FP update in cells assigned to FP, then DSMC binary collisions
-     in the other cells via the parent classes
+   reactions and FP update in cells assigned to FP, then DSMC binary
+     collisions in the other cells via the parent classes
 ------------------------------------------------------------------------- */
 
 void CollideFP::collisions()
@@ -351,6 +362,11 @@ void CollideFP::collisions()
   int dimension = domain->dimension;
   double dt = update->dt;
   double mom[NMOM];
+
+  // forget the bounds of the reaction rates when Collide resets vremax
+
+  if (nchan && update->ntimestep == vre_next) chem_reset(0);
+  bigint nreact_fp = 0;
 
   // per-cell moments, FP coefficients and switching criterion
   // Kim and Jun (2024b) Sec. 3.2, Eq. (26): FP if dt/tau_c > k_tau or
@@ -394,6 +410,23 @@ void CollideFP::collisions()
       fpmode[icell] = 1;
     else fpmode[icell] = 0;
 
+    // reactions of an FP cell, then the moments of its new composition
+    // a cell left with too few particles for the FP update skips it
+
+    if (nchan && fpmode[icell] == 1) {
+      int nreaction = chem_cell(icell,np);
+      if (nreaction) {
+        nreact_fp += nreaction;
+        np = cinfo[icell].count;
+        if (np < nmin) {
+          coefvalid[icell] = 0;
+          continue;
+        }
+        double unused[2];
+        mix_moments(icell,np,unused);
+      }
+    }
+
     // without interpolation the mixture model shares no coefficients
     //   between cells, so its cells are updated here with
     //   the moments just computed; with it, the coefficients of every
@@ -426,7 +459,7 @@ void CollideFP::collisions()
     }
   } else if (interp) {
     for (int icell = 0; icell < nlocal; icell++) {
-      if (fpmode[icell] != 1) continue;
+      if (fpmode[icell] != 1 || !coefvalid[icell]) continue;
       int np = cinfo[icell].count;
       mix_sort(icell,np);
       mix_restore(icell);
@@ -442,6 +475,9 @@ void CollideFP::collisions()
   cellskip = skipflag;
   Collide::collisions();
   cellskip = NULL;
+
+  nreact_one += nreact_fp;
+  nreact_running += nreact_fp;
 }
 
 /* ----------------------------------------------------------------------
@@ -1895,6 +1931,10 @@ void CollideFP::grow_fp_percell(int n)
     memory->grow(stenwin,maxcell,3,"collide:stenwin");
     memory->grow(stenord,maxcell,3,"collide:stenord");
     if (domain->axisymmetric) memory->grow(pwr,maxcell,25,"collide:pwr");
+  }
+  if (nchan) {
+    memory->grow(chemw,maxcell,nchan*CH_N,"collide:chemw");
+    chem_reset(old);
   }
   for (int i = old; i < maxcell; i++) {
     fpmode[i] = -1;

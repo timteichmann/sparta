@@ -87,6 +87,8 @@ class CollideVSS : public Collide {
   double *lambda_vib;         // per-species vibrational DOF in the
                               //   relaxation probability correction
 
+  void perform_reaction(Particle::OnePart *&, Particle::OnePart *&,
+                        Particle::OnePart *&, int);
   void SCATTER_TwoBodyScattering(Particle::OnePart *,
                                  Particle::OnePart *);
   void EEXCHANGE_NonReactingEDisposal(Particle::OnePart *,

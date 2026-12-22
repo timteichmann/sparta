@@ -612,10 +612,52 @@ The *fp* style requires *relax constant* and vibrational energy that
 is discrete or not tracked (:doc:`collide\_modify <collide_modify>`
 *vibrate discrete* or *no*); species with vibrational energy must
 have a single vibrational mode.
-Gas-phase chemistry, defined by the :doc:`react <react>` command, is not
-available with the *fp* style, also not in its DSMC cells.  The
-:doc:`compute fp/grid <compute_fp_grid>` command outputs which cells
+The :doc:`compute fp/grid <compute_fp_grid>` command outputs which cells
 used the Fokker-Planck model and their switching criteria.
+
+Gas-phase chemistry with the *fp* style requires the :doc:`react tce
+<react>` style.  DSMC cells perform reactions in their collisions, as
+for the *vss* style.  In Fokker-Planck cells, the reactions of a
+timestep are performed before the velocity update, as a separate process
+with the direct method of Gillespie, as in `(Basov25) <#Basov25>`_.  The
+choice of the reacting particles is specific to SPARTA.  `(Basov25)
+<#Basov25>`_ let single particles react with the mean state of the cell
+at the Arrhenius rate of its temperature.  Here, pairs of particles
+react with the TCE probability of a collision, so that all cells of a
+hybrid simulation have the same reaction rates, also out of equilibrium,
+and each reaction conserves momentum and energy:
+
+* Candidate pairs are drawn only from particles whose energies can reach
+  the activation energy together, at a rate that adapts to the
+  reaction rates of each cell.  The cost thus depends on the number of
+  reactions, not on the number of collisions.  Reactions of a TCE
+  probability near 1 are as expensive as collisions.
+* A particle reacts at most once per timestep.
+* If the timestep is longer than the mean collision time, collisions
+  replace the energetic particles that react within the timestep.  The
+  state of a particle that reacted is given to another random particle of
+  its species after a random time with the mean collision time as its
+  mean.  All particles of the cell provide the energy and momentum for
+  it.
+* The *rboost* keyword of the :doc:`react\_modify <react_modify>` command
+  applies only to DSMC cells.  There, a boosted probability above 1 is
+  cut off, which makes the recombination too slow; use a smaller *rboost*
+  value if this happens.
+
+The timestep must resolve the chemistry, i.e. only a small fraction of
+the particles of a cell may react per timestep.  The products of a
+reaction are only as close to equilibrium after a timestep as the
+velocity update makes them.  With *scheme usp*, this takes many
+timesteps if the timestep is much longer than the mean collision time,
+and reactions of these products are then too frequent.  For dissociation
+of nitrogen at 8000 K, the number of reactions agrees with DSMC within
+about 4% for timesteps up to 33 mean collision times, and is 10% too
+high at 66 and 20% at 110.  Fokker-Planck cells also need more particles
+than DSMC cells: in a shock tube of reacting air with 240 particles per
+cell, they give about 3% fewer oxygen atoms than DSMC, and less than 1%
+fewer with 730.
+With *scheme first*, which is the default for mixtures, chemistry needs
+timesteps below the mean collision time, see above.
 
 
 ----------
@@ -646,8 +688,8 @@ effectively.
 **Restrictions:**
 
 The *fp* style is not supported by the KOKKOS package and does not
-support the ambipolar approximation.  It cannot be used with the
-:doc:`react <react>` command.
+support the ambipolar approximation.  Of the :doc:`react <react>`
+styles, it supports only *tce*.
 
 **Related commands:**
 
@@ -791,6 +833,19 @@ https://doi.org/10.1063/5.0247494.
 **(Kim25b)** J. Kim, E. Jun, "Improving spatio-temporal accuracy of
 the stochastic particle Fokker-Planck model," arXiv:2506.23142 (2025),
 https://doi.org/10.48550/arXiv.2506.23142.
+
+
+.. _Basov25:
+
+.. raw:: html
+
+   <span id="Basov25"></span>
+
+
+
+**(Basov25)** L. Basov, G. Oblapenko, M. Grabe, "Modeling of chemical
+reactions in rarefied gas flows by the kinetic Fokker-Planck method,"
+Phys Fluids, 37, 066126 (2025), https://doi.org/10.1063/5.0271908.
 
 
 .. _sws: https://sparta.github.io

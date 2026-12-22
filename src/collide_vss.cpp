@@ -400,9 +400,7 @@ int CollideVSS::perform_collision(Particle::OnePart *&ip,
                                   Particle::OnePart *&jp,
                                   Particle::OnePart *&kp)
 {
-  int m,reaction,kspecies;
-  double x[3],v[3];
-  Particle::OnePart *p3;
+  int reaction,kspecies;
 
   // no 3rd particle unless a reaction creates one
   // caller passes kp to gas_tally() even if no reaction occurs
@@ -430,9 +428,25 @@ int CollideVSS::perform_collision(Particle::OnePart *&ip,
   }
 
   // reaction took place
-  // repartition energy and perform velocity scattering for I,J,K particles
-  // reaction may have changed species of I,J particles
-  // J,K particles may have been removed or created by reaction
+
+  perform_reaction(ip,jp,kp,kspecies);
+  return reaction;
+}
+
+/* ----------------------------------------------------------------------
+   products of a reaction of particles I,J, after setup_collision() and
+     React::attempt(), which returned Kspecies
+   repartition energy and perform velocity scattering for I,J,K particles
+   reaction may have changed species of I,J particles
+   J,K particles may have been removed or created by reaction
+------------------------------------------------------------------------- */
+
+void CollideVSS::perform_reaction(Particle::OnePart *&ip,
+                                  Particle::OnePart *&jp,
+                                  Particle::OnePart *&kp, int kspecies)
+{
+  double x[3],v[3];
+  Particle::OnePart *p3;
 
   kp = NULL;
 
@@ -520,8 +534,6 @@ int CollideVSS::perform_collision(Particle::OnePart *&ip,
     EEXCHANGE_ReactingEDisposal(ip,jp,kp);
     SCATTER_TwoBodyScattering(ip,jp);
   }
-
-  return reaction;
 }
 
 /* ---------------------------------------------------------------------- */

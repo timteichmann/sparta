@@ -85,7 +85,7 @@ Collide::Collide(SPARTA *sparta, int, char **arg) : Pointers(sparta)
   glist = NULL;
   gpair = NULL;
 
-  maxdelete = 0;
+  ndelete = maxdelete = 0;
   dellist = NULL;
 
   vre_first = 1;
@@ -446,7 +446,6 @@ void Collide::collisions()
   // counters
 
   ncollide_one = nattempt_one = nreact_one = 0;
-  ndelete = 0;
 
   // perform collisions:
   // variant for ambipolar approximation or not
@@ -493,10 +492,12 @@ void Collide::collisions()
   }
 
   // remove any particles deleted in chemistry reactions
+  // dellist can also hold particles a child class deleted before this step
   // if reactions occurred, particles are no longer sorted
   // e.g. compress_reactions may have reallocated particle->next vector
 
   if (ndelete) particle->compress_reactions(ndelete,dellist);
+  ndelete = 0;
   if (react) particle->sorted = 0;
 
   // accumulate running totals

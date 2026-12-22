@@ -35,6 +35,8 @@ class ReactTCE : public ReactBird {
   int attempt(Particle::OnePart *, Particle::OnePart *,
               double, double, double, double &, int &);
 
+  double pair_threshold(int, int);
+
   double newtonTvib(int nmode, double Evib,
                       double VibTemp[],
                       double Tvib0,
@@ -72,7 +74,7 @@ Self-explanatory.  Check the input script syntax and compare to the
 documentation for the command.  You can use -echo screen as a
 command-line option when running SPARTA to see the offending line.
 
-E: React tce can only be used with collide vss
+E: React tce can only be used with collide vss or fp
 
 Self-explanatory.
 

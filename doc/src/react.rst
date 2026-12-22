@@ -423,7 +423,9 @@ effectively.
 **Restrictions:**
 
 The *qk* and *tce/qk* styles do not support ionization reactions; an
-error is generated if the reaction file contains an active one.
+error is generated if the reaction file contains an active one.  They
+can only be used with the :doc:`collide vss <collide>` style, the *tce*
+style also with :doc:`collide fp <collide>`.
 
 **Related commands:**
 

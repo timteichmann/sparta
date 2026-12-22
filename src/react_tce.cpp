@@ -51,8 +51,9 @@ ReactTCE::~ReactTCE()
 
 void ReactTCE::init()
 {
-  if (!collide || strcmp(collide->style,"vss") != 0)
-    error->all(FLERR,"React tce can only be used with collide vss");
+  if (!collide || (strcmp(collide->style,"vss") != 0 &&
+                   strcmp(collide->style,"fp") != 0))
+    error->all(FLERR,"React tce can only be used with collide vss or fp");
 
   prob_neg_flag = 0;
   prob_big_index = -1;
@@ -128,14 +129,18 @@ int ReactTCE::attempt(Particle::OnePart *ip, Particle::OnePart *jp,
 
   double pre_ave_rotdof = (species[isp].rotdof + species[jsp].rotdof)/2.0;
 
+  prob_sum = 0.0;
   int n = reactions[isp][jsp].n;
   if (n == 0) return 0;
   int *list = reactions[isp][jsp].list;
 
   // random number to compare to the cumulative reaction probabilities
+  // collide fp gives its own, which can exceed 1, with the factor
+  //   given_ratio
 
   double react_prob;
-  double random_prob = random->uniform();
+  double random_prob = (given_random >= 0.0) ?
+    given_random*given_ratio : random->uniform();
   double total_prob = 0.0;
   int isel = -1;
   double ushare = -1.0;      // random number of rotational_share(), drawn once
@@ -296,6 +301,23 @@ int ReactTCE::attempt(Particle::OnePart *ip, Particle::OnePart *jp,
     if (isel < 0 && total_prob > random_prob) isel = i;
   }
 
+  // return the probability that the pair reacts
+  // no reaction if given_random times given_ratio is >= 1
+  // if this probability is above given_ratio, the pair always reacts:
+  //   the probability is then the factor of given_random, so that each
+  //   reaction is selected in proportion to its probability
+
+  prob_sum = MIN(total_prob,1.0);
+  if (given_random >= 0.0) {
+    if (random_prob >= 1.0) return 0;
+    if (prob_sum > given_ratio) {
+      random_prob = given_random*prob_sum;
+      isel = -1;
+      for (int i = 0; i < n && isel < 0; i++)
+        if (cumprob[i] > random_prob) isel = i;
+    }
+  }
+
   // pass 2: if the summed probability exceeds 1, the collision reacts with
   //   probability 1 and each reaction is selected in proportion to its
   //   probability, so the outcome does not depend on the order in which
@@ -366,6 +388,33 @@ int ReactTCE::attempt(Particle::OnePart *ip, Particle::OnePart *jp,
   // return reaction from 1 to N
 
   return list[isel] + 1;
+}
+
+/* ----------------------------------------------------------------------
+   lower bound on the relative translational plus internal energy with
+     which a pair of species ISP,JSP can react, see attempt()
+   return -1 if the pair has no reactions
+------------------------------------------------------------------------- */
+
+double ReactTCE::pair_threshold(int isp, int jsp)
+{
+  Particle::Species *species = particle->species;
+  double ave_rotdof = (species[isp].rotdof + species[jsp].rotdof)/2.0;
+
+  double emin = -1.0;
+  for (int i = 0; i < reactions[isp][jsp].n; i++) {
+    OneReaction *r = &rlist[reactions[isp][jsp].list[i]];
+    double e = MAX(r->coeff[1],-r->coeff[4]);
+
+    // partial energy can count more than the whole rotational energy,
+    //   see rotational_share()
+
+    if (partialEnergy && ave_rotdof > 0.1) e /= MAX(1.0,r->coeff[0]/ave_rotdof);
+    e = MAX(e,0.0);
+    if (emin < 0.0 || e < emin) emin = e;
+  }
+
+  return emin;
 }
 
 /* ---------------------------------------------------------------------- */

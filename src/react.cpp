@@ -37,6 +37,9 @@ React::React(SPARTA *sparta, int, char **arg) : Pointers(sparta)
   recomb_boost_inverse = 0.001;
   computeChemRates = 0;
   partialEnergy = 1;
+  given_random = -1.0;
+  given_ratio = 1.0;
+  prob_sum = 0.0;
 
   random = new RanKnuth(update->ranmaster->uniform());
   double seed = update->ranmaster->uniform();

@@ -58,7 +58,8 @@ occurrence, its rate is boosted by a factor of N, making it N times
 more likely to occur.
 
 The smallest value *rboost* can be set to is 1.0, which effectively
-applies no boost factor.
+applies no boost factor.  The boost factor is not used in the
+Fokker-Planck cells of the :doc:`collide fp <collide>` style.
 
 IMPORTANT NOTE: Setting *rboost* too large could meant the probability
 of a recombination reaction becomes > 1.0, when it is does occur.

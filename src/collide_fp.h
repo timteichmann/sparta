@@ -52,6 +52,8 @@ namespace SPARTA_NS {
 //     erotexp, levexp, the internal decay factors arot, brot, b2vib and
 //     tauvupd, and nlflag, and chi and gam if nlflag = 1, and for
 //     scheme USP alpha and b2, which mix_pack() stores
+// gas-phase reactions: chem_cell() performs those of an FP cell before
+//   its update, see collide_fp_react.cpp
 // a new model adds an enum value in both .cpp files, its keyword in
 //   the constructor, its class (single species or mixture) in init(),
 //   and its case in cell_coeffs() or mix_coeffs()
@@ -226,6 +228,78 @@ class CollideFP : public CollideVSS {
   void mix_correct(int, double *);
   int solve_linear(int, double *, double *, double *);
 
+  // gas-phase reactions in FP cells, see collide_fp_react.cpp
+
+  enum{NBIN=64};                // energy bins of the particles of a cell
+
+  struct ChemList {             // particles of one mixture species
+    int n,max;                  // length and allocated length of list
+    int *list;                  // particle indices in order of their bins
+    int start[NBIN+1];          // first entry of each bin in list
+  };
+
+  struct ChemPair {
+    int a,b;                    // mixture species, a <= b
+    int isp,jsp;                // their particle species indices
+    double ethresh;             // least energy of a reacting pair
+    int qmin[NBIN];             // lowest bin of b that can react with
+                                //   each bin of a
+    double npair;               // # of pairs that can react, for a = b
+                                //   counted twice
+    double w;                   // bound on P sigma g for this step,
+                                //   -1 if not set
+    double rate;                // rate of candidate pairs
+  };
+
+  // per cell and pair of species, kept between steps
+
+  enum{CH_W,                    // bound on P sigma g, -1 if unknown
+       CH_SUM,                  // reactions of the candidates below it
+       CH_EXCESS,               // missing reactions of those above it
+       CH_N};
+
+  int nchan;                    // # of pairs of species with reactions
+  ChemPair *chan;               // these pairs, with values of a cell
+  double **chemw;               // CH_N values per cell and pair of species
+  ChemList *chemlist;           // particles of a cell by mixture species
+  int nmixchem;                 // # of lists
+  int nfree;                    // # of particles that have not reacted
+                                //   in the step
+  double chemv[3];              // mean velocity of the cell
+  double chemde;                // width of an energy bin
+  double chemeth;               // current thermal translational energy of
+                                //   the cell
+  double chemepair,chemethird;  // that of the pair of an attempt, and of
+                                //   the 3rd particle of a recombination
+
+  struct ChemState {            // state of a particle that reacted
+    int a;                      // mixture species
+    double v[3],erot,evib;
+  };
+
+  int nused,maxused;            // # of states to refill, allocated length
+  ChemState *chemused;
+  double chemdesum,chemdeth;    // energy given to refilled states, in all
+                                //   and relative to the cell
+  double chemdp[3];             // momentum given to them
+
+  void chem_init();
+  void chem_free();
+  void chem_reset(int);
+  int chem_bin(int);
+  void chem_add(int, int);
+  void chem_remove(int, int);
+  void chem_sort(int, int);
+  double chem_pair(ChemPair &, int &, int &);
+  int chem_random(int);
+  double chem_etherm(int);
+  int chem_attempt(ChemPair &, int, int, double, double, int, double, int &);
+  void chem_rates(int, double *, double);
+  void chem_store(int, int);
+  void chem_refill();
+  void chem_conserve(int);
+  int chem_cell(int, int);
+
   // ghost exchange for random and polynomial interpolation
 
   class Irregular *irregular;
@@ -349,6 +423,11 @@ E: Collide fp interp poly %d needs ghost cells up to %d cell sizes away
 
 The stencil of the polynomial reconstruction reaches beyond the ghost
 cells of a processor.  Increase the cutoff set by global gridcut.
+
+E: Collide fp cell has no energy left after reactions
+
+All particles of a grid cell have the same velocity after the reactions
+of a timestep.  This should not happen.
 
 E: Collide fp does not support the ambipolar approximation
 
