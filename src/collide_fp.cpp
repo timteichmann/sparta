@@ -445,6 +445,34 @@ void CollideFP::collisions()
 }
 
 /* ----------------------------------------------------------------------
+   new rotational energy of a particle with energy EROT and XIROT degrees
+     of freedom, for the temperature KTR in energy units, the decay
+     factor A and the noise factor B of the step
+   the energy is the sum of the squares of one Ornstein-Uhlenbeck variable
+     per degree of freedom; its new distribution depends only on the old
+     sum, so the first variable can start with all of the energy
+   Kim and Jun (2024a) Eq. (107), Kim and Jun (2025a) Eq. (110) and
+     Kim and Jun (2025b) Eq. (22) use the Milstein scheme, which replaces
+     the noise of all but one variable by its mean, 0.5 KTR B^2 each
+   sampling the noise of every variable is SPARTA's own: the mean energy is
+     the same, but the scheme of the papers gives too few particles of
+     high energy
+------------------------------------------------------------------------- */
+
+double CollideFP::rot_step(double erot, int xirot, double ktr,
+                           double a, double b)
+{
+  double sigma = sqrt(0.5*MAX(ktr,0.0))*b;
+  double r = sqrt(MAX(erot,0.0))*a + sigma*random->gaussian();
+  double e = r*r;
+  for (int k = 1; k < xirot; k++) {
+    r = sigma*random->gaussian();
+    e += r*r;
+  }
+  return e;
+}
+
+/* ----------------------------------------------------------------------
    moments of the particles in cell Icell, see Kim and Jun (2024a) Eqs. (2)-(4)
    C_i = c_i - v_i thermal velocity, Pi_ij = <C_i C_j> per unit mass
    M_EROT = mean rotational energy, M_LEV = mean vibrational level
@@ -969,15 +997,9 @@ void CollideFP::fp_update_cell(int icell, int np)
     v[1] = cu[1] + a*(v[1]-cu[1]) + b*(cl[1]*g0 + cl[2]*g1);
     v[2] = cu[2] + a*(v[2]-cu[2]) + b*(cl[3]*g0 + cl[4]*g1 + cl[5]*g2);
 
-    // rotational energy, Milstein scheme of Kim and Jun (2024a) Eq. (107) /
-    //   Kim and Jun (2025b) Eq. (22)
+    // rotational energy
 
-    if (xirot) {
-      ktr = MAX(ktr,0.0);
-      double g = random->gaussian();
-      double s = sqrt(MAX(p->erot,0.0))*a + sqrt(0.5*ktr)*b*g;
-      p->erot = 0.5*(xirot-1)*ktr*b*b + s*s;
-    }
+    if (xirot) p->erot = rot_step(p->erot,xirot,ktr,a,b);
 
     // vibrational level
 

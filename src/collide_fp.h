@@ -272,6 +272,7 @@ class CollideFP : public CollideVSS {
   };
 
   int cell_moments(int, int, double *, int &);
+  double rot_step(double, int, double, double, double);
   void cell_coeffs(int, double *, double *);
   void cell_props(int, double *, CellProps &);
   void coeffs_fpm(CellProps &, double *, double *);

@@ -263,6 +263,11 @@ time are those of the VSS parameters in the *file* argument.  After
 the update, the particles of each cell are corrected so that the cell
 momentum and total energy are conserved exactly and the rotational and
 vibrational energies take their expected values `(Kim24a) <#Kim24a>`_.
+The rotational energy of a particle is sampled from the exact
+distribution of its process after the timestep, which is specific to
+SPARTA: the Milstein scheme of `(Kim24a) <#Kim24a>`_, `(Kim25a)
+<#Kim25a>`_ and `(Kim25b) <#Kim25b>`_ gives the same mean energy, but too
+few particles of high rotational energy.
 
 The *scheme* keyword selects the time integration.  For *usp*, which
 is the default for a single species, the unified stochastic particle

@@ -1306,7 +1306,7 @@ void CollideFP::mix_internal(MixSpecies &s, double a, double b2, double tau)
   double dt = update->dt;
 
   // internal relaxation temperatures e(T^rel) = e + de/b2, so that the
-  //   relaxation of the Milstein and Gillespie updates over the step moves
+  //   relaxation of the rotational and Gillespie updates over the step moves
   //   the mean by the exchange de of mix_production(), as Kim and Jun (2025b)
   //   Eqs. (23), (26) for one species
   // positivity: a mode that loses more than b2 e, for which e(T^rel) = 0,
@@ -1507,15 +1507,10 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
       for (int k = 0; k < 6; k++) ll += l[k]*l[k];
       eexp += 0.5*s.mass*(dd + eb*eb*ll);
 
-      // rotational energy, Milstein scheme, Kim and Jun (2025a) Eq. (110)
+      // rotational energy
 
-      if (s.xirot) {
-        ktr = MAX(ktr,0.0);
-        double g = random->gaussian();
-        double ar = b[MS_AROT], br = b[MS_BROT];
-        double r = sqrt(MAX(p->erot,0.0))*ar + sqrt(0.5*ktr)*br*g;
-        p->erot = 0.5*(s.xirot-1)*ktr*br*br + r*r;
-      }
+      if (s.xirot)
+        p->erot = rot_step(p->erot,s.xirot,ktr,b[MS_AROT],b[MS_BROT]);
 
       // vibrational level, Gillespie's direct method, Kim and Jun (2025a)
       //   Sec. V.A with the rates of Kim and Jun (2025a) Eqs. (69), (82),
