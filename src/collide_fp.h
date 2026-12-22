@@ -344,6 +344,11 @@ E: Collision cell volume is zero
 
 A grid cell that uses the Fokker-Planck model has zero volume.
 
+E: Collide fp interp poly %d needs ghost cells up to %d cell sizes away
+
+The stencil of the polynomial reconstruction reaches beyond the ghost
+cells of a processor.  Increase the cutoff set by global gridcut.
+
 E: Collide fp does not support the ambipolar approximation
 
 Self-explanatory.

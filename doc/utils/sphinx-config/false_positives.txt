@@ -14,6 +14,7 @@ ambi
 Ambipolar
 ambipolar
 amd
+anisotropic
 antiquewhite
 arccos
 arcsin
@@ -23,6 +24,7 @@ argN
 args
 ARMV
 armv
+arXiv
 asin
 atan
 atomfile
@@ -58,6 +60,7 @@ bitrates
 bitwise
 blanchedalmond
 blueviolet
+Borgnakke
 boxcolor
 boxhi
 boxlo
@@ -178,6 +181,7 @@ dodgerblue
 Dof
 dof
 DOI
+doi
 donut
 dsmc
 DSPARTA
@@ -188,6 +192,7 @@ DTmin
 DTnew
 DVTK
 Dx
+dx
 dyne
 Eflux
 eflux
@@ -201,13 +206,17 @@ eN
 endif
 Enskog
 eq
+Eqs
 equil
+equilibrate
 erf
 Erot
 erot
+esfpm
 especies
 et
 etot
+Eucken
 Evib
 evib
 executables
@@ -231,7 +240,9 @@ Fnum
 fnum
 forestgreen
 Fortran
+fp
 fPIC
+fpm
 frac
 framerate
 Frontends
@@ -251,6 +262,7 @@ GFX
 ghostwhite
 gif
 gifsicle
+Gimelshein
 Github
 gl
 Glatzer
@@ -264,6 +276,7 @@ gnuplot
 Gopalan
 gpu
 gpus
+Grabe
 grayscale
 greenyellow
 gridcut
@@ -276,13 +289,17 @@ groupID
 gtrans
 gz
 gzipped
+Hannemann
+Hassan
 Haswell
+Hepp
 Hinshelwood
 histo
 histogrammed
 histogramming
 hotpink
 html
+https
 hwloc
 Hypersonic
 hyperthermal
@@ -298,6 +315,7 @@ indianred
 infile
 init
 initializations
+interp
 interspecies
 ionambi
 Isosurface
@@ -337,6 +355,8 @@ lavenderblush
 lawngreen
 ld
 lemonchiffon
+Lennard
+Levin
 Lewiner
 libdir
 libjpeg
@@ -372,6 +392,7 @@ logicals
 logplot
 LoopVar
 lossy
+Lumpkin
 macOS
 macports
 macroscopically
@@ -472,6 +493,7 @@ Nlevels
 Nlimit
 Nlist
 nlist
+nmin
 Nmode
 Noffset
 noncontinuum
@@ -560,9 +582,11 @@ png
 polyatomic
 Ponte
 popen
+positivity
 powderblue
 ppn
 pq
+Prandtl
 Pre
 pre
 prefactor
@@ -624,6 +648,7 @@ Rogasinsky
 rosybrown
 Rotationally
 rotdof
+rotrel
 roundoff
 royalblue
 Rz
@@ -633,6 +658,7 @@ sandia
 sandybrown
 sc
 scalable
+Schwartzentruber
 scolor
 sdata
 seagreen
@@ -656,6 +682,7 @@ Sonine
 sonine
 Spack
 sparta
+spatio
 spatype
 Specular
 specular
@@ -770,6 +797,7 @@ unscaled
 unsplit
 untar
 upto
+usp
 usq
 usr
 valueM
@@ -786,6 +814,7 @@ vibdof
 vibfile
 vibmode
 vibrational
+vibrel
 vnew
 vold
 voxel
@@ -838,6 +867,8 @@ zc
 zhi
 zlib
 zlo
+Zrot
 Zrotinf
 ztrunc
+Zvib
 zz

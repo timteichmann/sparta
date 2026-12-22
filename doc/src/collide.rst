@@ -279,8 +279,8 @@ For timesteps much longer than the mean collision time, the energy
 exchanged per timestep is limited to the relaxed fraction of the
 velocity update, which tends to zero, so that the internal modes
 relax more slowly than at the Landau-Teller rates.
-For timesteps at which the tau-leaping de-excitation probability would
-exceed 1, the vibrational levels follow the exact solution of the
+For timesteps at which the tau-leaping probability of a downward jump
+would exceed 1, the vibrational levels follow the exact solution of the
 master equation over the same relaxation instead, or are sampled from
 its equilibrium for a fully relaxed step.
 For *first*, the first-order scheme of `(Kim24a) <#Kim24a>`_ is used,
@@ -384,8 +384,8 @@ of the rotational and vibrational modes per timestep is limited for
 timesteps much longer than the mean collision time.
 
 The mixture model differs from `(Kim25a) <#Kim25a>`_ also as follows
-(the *interp random* keyword of the mixture model, an extension
-specific to SPARTA, is described below):
+(the *interp random* and *interp poly* keywords of the mixture model,
+extensions specific to SPARTA, are described below):
 
 * For the first-order scheme, the momentum exchange between the
   species and the temperature exchange between them are integrated
@@ -538,7 +538,7 @@ cells that touch the cells a processor owns.  For the mixture model,
 each particle uses the values of its own species in that cell, or
 those of its own cell if that cell has fewer particles of its species
 than 2 or than its own cell has, up to *nmin*; for *esfpm+* the
-nonlinear drift is centred on the means of the cell whose values are
+nonlinear drift is centered on the means of the cell whose values are
 used.  This extension of `(Kim24b) <#Kim24b>`_ to mixtures is specific
 to SPARTA.  The momentum and energy of each cell are corrected with
 its own values, as for a single species.
@@ -560,7 +560,7 @@ fewer of its particles than the smaller of *nmin* and its number of
 particles in the own cell, but at least 2.  For an axisymmetric model,
 the reconstruction in the radial direction keeps the means over the
 cell volumes, which grow with the radius.  The stencil holds *N* + 1
-cells in each dimension, centred on the cell where possible and
+cells in each dimension, centered on the cell where possible and
 shifted toward the interior where cells are missing, as at a
 non-periodic box boundary.  A cell is missing from a stencil if it
 differs from the cell in size or position, is split or cut by
@@ -603,10 +603,10 @@ The *fp* style requires *relax constant* and vibrational energy that
 is discrete or not tracked (:doc:`collide\_modify <collide_modify>`
 *vibrate discrete* or *no*); species with vibrational energy must
 have a single vibrational mode.
-Gas-phase chemistry, if defined by the :doc:`react <react>` command,
-only occurs in DSMC cells.  The :doc:`compute fp/grid <compute_fp_grid>`
-command outputs which cells used the Fokker-Planck model and their
-switching criteria.
+Gas-phase chemistry, defined by the :doc:`react <react>` command, is not
+available with the *fp* style, also not in its DSMC cells.  The
+:doc:`compute fp/grid <compute_fp_grid>` command outputs which cells
+used the Fokker-Planck model and their switching criteria.
 
 
 ----------
@@ -637,7 +637,8 @@ effectively.
 **Restrictions:**
 
 The *fp* style is not supported by the KOKKOS package and does not
-support the ambipolar approximation.
+support the ambipolar approximation.  It cannot be used with the
+:doc:`react <react>` command.
 
 **Related commands:**
 
@@ -648,10 +649,9 @@ support the ambipolar approximation.
 
 Style = none is the default (no collisions).  If the vss style is
 specified, then relax = constant is the default.  For the fp style,
-the defaults are relax = constant, scheme = usp, hybrid = no, nmin = 3,
-model = fpm for a single species and esfpm for several, and interp =
-no.  For a collision mixture with several species, the default is
-scheme = first.
+the defaults are relax = constant, hybrid = no, nmin = 3, interp = no,
+and for a single species model = fpm and scheme = usp, for a collision
+mixture with several species model = esfpm and scheme = first.
 
 
 ----------

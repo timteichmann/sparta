@@ -140,7 +140,6 @@ void CollideFP::mix_sort(int icell, int np)
 void CollideFP::mix_moments(int icell, int np, double *crit)
 {
   Particle::OnePart *particles = particle->particles;
-  Particle::Species *species = particle->species;
   double boltz = update->boltz;
 
   mix_sort(icell,np);
@@ -463,7 +462,7 @@ void CollideFP::mix_production()
     MixSpecies &s = msp[a];
     if (s.np == 0) continue;
 
-    // internal relaxation times, Kim and Jun (2025a) Eq. (42):
+    // internal relaxation times, Kim and Jun (2025a), below Eq. (39):
     //   tau_rot = Z_rot tau_c, tau_vib = Z_vib tau_c
     // xi_vib for the Prandtl number of Kim and Jun (2025a) Eq. (120) at T^_tr,
     //   as in the single-species model
@@ -729,8 +728,9 @@ void CollideFP::mix_production()
   //   in the coefficients below, so that they match the actual change
   // scheme usp: the friction term is taken at the weight theta of the new
   //   time and 1 - theta of the old, theta = 1/2 (trapezoidal rule), so
-  //   that the diffusion velocities relax at second order in dt as the
-  //   stresses do; theta = max(1/2, 1 - 1/(dt lmax)) keeps the decay per
+  //   that their friction is of second order in dt as the relaxation of
+  //   the stresses is, while kheat, the heat flux part, is taken at the
+  //   old time; theta = max(1/2, 1 - 1/(dt lmax)) keeps the decay per
   //   step of each mode, (1 - (1-theta) dt l)/(1 + theta dt l), from
   //   becoming negative, lmax a bound of the largest rate, as the weight
   //   w <= 1/2 of the internal exchange above; this is
@@ -1371,11 +1371,11 @@ void CollideFP::mix_internal(MixSpecies &s, double a, double b2, double tau)
      Kim and Jun (2024b) Eqs. (20)-(21) do for a single species, and
      those of its own cell if that cell has no coefficients or fewer
      particles of its species than MAX(2,MIN(nmin,np)), np those of its
-     own cell, so that a trace species does not take the moments of a
-     few particles of another cell; with ESFPM+ the nonlinear drift is
-     centred on the means of the cell whose coefficients are used;
-     this extension to mixtures is SPARTA's own, not part of
-     Kim and Jun (2024b) or (2025a)
+     species in its own cell, so that a trace species does not take the
+     moments of a few particles of another cell; with ESFPM+ the
+     nonlinear drift is centred on the means of the cell whose
+     coefficients are used; this extension to mixtures is SPARTA's own, not
+     part of Kim and Jun (2024b) or (2025a)
    with polynomial interpolation, a particle uses the mean velocities of
      its species before and after the step, tau D_ij, k T~_rot and q_vib
      reconstructed at its position by poly_eval_mix(), Kim, Kim and Jun

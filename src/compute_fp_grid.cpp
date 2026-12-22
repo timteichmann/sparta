@@ -76,6 +76,7 @@ void ComputeFPGrid::compute_per_grid()
   invoked_per_grid = update->ntimestep;
 
   Grid::ChildInfo *cinfo = grid->cinfo;
+
   // the values of CollideFP are indexed by the cells of its last
   //   collision step, stale if the grid changed since then
 
