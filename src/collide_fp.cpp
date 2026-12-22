@@ -91,6 +91,9 @@ enum{M_N,M_VX,M_VY,M_VZ,M_PXX,M_PYY,M_PZZ,M_PXY,M_PXZ,M_PYZ,
 #define DELTA 1024
 #define SMALL 1.0e-12
 #define BIG 1.0e20
+#define PDFRAC (1.0-1.0e-8)  // nu at most this fraction of its bound
+#define NFIXED 10    // fixed-point iterations for nu at its bound
+#define NBISECT 40   // bisections after them if not converged
 
 /* ---------------------------------------------------------------------- */
 
@@ -650,10 +653,14 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
     // nu from Eucken Pr, raised for the positivity of D_ij,
     //   iteration of Kim and Jun (2024a) Eq. (118) since tau, nu, T_tr^rel
     //   depend on each other
+    // if internal modes hotter than T_tr make it converge slowly, from
+    //   below the bound, bisect up to nu = 0, which is always admissible,
+    //   and keep the admissible end; SPARTA's own choice
 
     double nu0 = 1.0 - 1.5/prandtl;
+    double nulo = nu0, nuhi = 0.0;
     double fr = 0.0, fv = 0.0;
-    for (int iter = 0; iter < 10; iter++) {
+    for (int iter = 0; iter <= NFIXED+NBISECT; iter++) {
       tau = 2.0*mu_p*(1.0-nu0);
       fr = xirot ? tau/(2.0*taurot) : 0.0;
       fv = vibflag ? tau/(2.0*tauvib) : 0.0;
@@ -672,9 +679,13 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
 
       double rt_rel = etr_rel / (1.5*mass);
       if (lmax - rt <= SMALL*rt) break;
-      double nub = -rt_rel/(lmax-rt);
-      if (nub > nu0 + SMALL) nu0 = nub;
-      else break;
+      double nub = -PDFRAC*rt_rel/(lmax-rt);
+      if (nub > nu0 + SMALL) nulo = nu0;
+      else if (iter <= NFIXED) break;
+      else nuhi = nu0;
+      if (iter < NFIXED) nu0 = nub;
+      else if (iter < NFIXED+NBISECT) nu0 = 0.5*(nulo+nuhi);
+      else nu0 = nuhi;
     }
     nu = nu0;
     tau = 2.0*mu_p*(1.0-nu);
@@ -746,9 +757,11 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
     devib = gtr_vib*(ttr-tvib) + grot_vib*(trot-tvib);
 
     // positivity of nu, Kim and Jun (2025b) Eqs. (27)-(31)
-    // a clipped nu changes alpha, which changes T^rel, so iterate
+    // a clipped nu changes alpha, which changes T^rel, so iterate, and
+    //   bisect as for the first-order scheme if that converges slowly
 
-    for (int iter = 0; iter < 10; iter++) {
+    double nulo = nu, nuhi = 0.0;
+    for (int iter = 0; iter <= NFIXED+NBISECT; iter++) {
       double derot_i = derot, devib_i = devib;
       if (b2 > SMALL) {
         if (erot + derot_i/b2 < 0.0) derot_i = -b2*erot;
@@ -758,9 +771,13 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
       double rt_rel = rt;
       if (b2 > SMALL) rt_rel = (etr - (derot_i+devib_i)/b2) / (1.5*mass);
       if (lmax - rt <= SMALL*rt) break;
-      double nub = -rt_rel/(lmax-rt);
-      if (nu >= nub - SMALL) break;
-      nu = nub;
+      double nub = -PDFRAC*rt_rel/(lmax-rt);
+      if (nu < nub - SMALL) nulo = nu;
+      else if (iter <= NFIXED) break;
+      else nuhi = nu;
+      if (iter < NFIXED) nu = nub;
+      else if (iter < NFIXED+NBISECT) nu = 0.5*(nulo+nuhi);
+      else nu = nuhi;
       double alpha2 = (nu - rr)/(nu - 1.0);
       alpha2 = MAX(alpha2,0.0);
       alpha2 = MIN(alpha2,1.0-SMALL);
@@ -801,7 +818,9 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
 
   // Lambda_ij = tau D_ij = RT^rel delta_ij + nu (Pi_ij - RT delta_ij),
   //   Kim and Jun (2024a) Eqs. (17), (106); Cholesky factor L
-  // if Lambda is not positive definite (nu at its bound),
+  // nu stays within PDFRAC of its bound, where Lambda is singular and
+  //   roundoff would decide whether it can be factorized
+  // if Lambda is still not positive definite, as for RT^rel = 0,
   //   fall back to the isotropic nu = 0, also for interp poly
 
   double lam[6];

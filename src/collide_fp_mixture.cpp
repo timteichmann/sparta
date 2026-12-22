@@ -59,6 +59,7 @@ enum{FIRST,USP};                       // same as collide_fp.cpp
 
 #define SMALL 1.0e-12
 #define BIG 1.0e300
+#define PDFRAC (1.0-1.0e-8)  // beta at most this fraction of its bound
 #define NLMIN 10     // fewest particles of a species for ESFPM+ drift
 #define NLMAX 0.2    // largest relative velocity change by the drift
 
@@ -933,11 +934,13 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
     }
 
   // beta and tau, Kim and Jun (2025a) Eqs. (76)-(77)
+  // PDFRAC keeps beta within the bound, where tau D is singular and
+  //   roundoff would decide whether it can be factorized
 
   double lmax = eigmax3(s.sigt)/s.rho;
   double rt = s.rgas*s.ttil;
   s.beta = s.beta0;
-  if (lmax > 0.0) s.beta = MAX(s.beta0,-rt/lmax);
+  if (lmax > 0.0) s.beta = MAX(s.beta0,-PDFRAC*rt/lmax);
   s.tau = s.taui = 2.0*(1.0-s.beta)/s.sumnu;
 
   // a species with T~_tr < 0 above: T_tr(n+1) = a2 T_tr + (1-a2) T~_tr
