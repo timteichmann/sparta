@@ -37,7 +37,7 @@ create_particles    lp n 0 region LP
 collide             fp all air.vss model esfpm+ hybrid 0.5 3.0
 collide_modify      vibrate discrete rotate smooth
 
-# c_nfp = number of FP cells minus number of cells without particles,
+# c_nfp = number of FP cells minus number of cells with < 2 particles,
 #   -400 before the first collision step
 # c_dtt, c_dxl = largest dt/tau_c and dx/lambda of a cell
 # v_etot = total energy, conserved by both collision models

@@ -30,6 +30,7 @@ custom = custom attributes for particles, grid cells, surface elements
 emit = 2d particle emission from surfaces and box face
 fft = 2d and 3d FFTs of energy spectrum of a flow
 flowfile = particle influx defined by a file of mesh points
+fp = Fokker-Planck collision model and hybrid with DSMC
 free = free molecular motion in a 3d box
 optmove = optimized move on a uniform grid, incl. axisymmetric
 python = use of Python in input script

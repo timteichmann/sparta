@@ -32,7 +32,7 @@ create_particles    lp n 0 region LP
 
 collide             fp all ar.vss hybrid 0.5 3.0 interp random
 
-# c_nfp = number of FP cells minus number of cells without particles,
+# c_nfp = number of FP cells minus number of cells with < 2 particles,
 #   -2000 before the first collision step
 # c_dtt, c_dxl = largest dt/tau_c and dx/lambda of a cell
 
