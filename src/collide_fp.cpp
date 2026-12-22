@@ -749,22 +749,22 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
 
       // relaxation energies, Kim and Jun (2024a) Eqs. (22)-(24)
       // a negative relaxation energy drops the exchange term of that
-      //   mode, Kim and Jun (2025a) Sec. V.E
+      //   mode, Kim and Jun (2025a) Sec. V.E, but a negative translational
+      //   one only limits the exchange, see limit_exchange()
 
       if (erot + fr*(erot_eq-erot) < 0.0) fr = 0.0;
       if (evib + fv*(evib_eq-evib) < 0.0) fv = 0.0;
-      double etr_rel = etr + fr*(erot-erot_eq) + fv*(evib-evib_eq);
-      if (etr_rel <= 0.0) {
-        fr = fv = 0.0;
-        etr_rel = etr;
-      }
+      derot = fr*(erot_eq-erot);
+      devib = fv*(evib_eq-evib);
+      int limited = limit_exchange(etr,derot,devib);
 
-      double rt_rel = etr_rel / (1.5*mass);
+      double rt_rel = (etr - (derot+devib)) / (1.5*mass);
       if (lmax - rt <= SMALL*rt) break;
       double nub = -PDFRAC*rt_rel/(lmax-rt);
       if (nub > nu0 + SMALL) nulo = nu0;
       else if (iter <= NFIXED) break;
       else nuhi = nu0;
+      if (limited && iter < NFIXED) iter = NFIXED;
       if (iter < NFIXED) nu0 = nub;
       else if (iter < NFIXED+NBISECT) nu0 = 0.5*(nulo+nuhi);
       else nu0 = nuhi;
@@ -775,15 +775,17 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
     fv = vibflag ? tau/(2.0*tauvib) : 0.0;
     if (erot + fr*(erot_eq-erot) < 0.0) fr = 0.0;
     if (evib + fv*(evib_eq-evib) < 0.0) fv = 0.0;
-    if (etr + fr*(erot-erot_eq) + fv*(evib-evib_eq) <= 0.0) fr = fv = 0.0;
+    derot = fr*(erot_eq-erot);
+    devib = fv*(evib_eq-evib);
+    limit_exchange(etr,derot,devib);
 
     // exact OU decay over dt, Kim and Jun (2024a) Eq. (106)
     // expected energies after the step, Kim and Jun (2024a) Eqs. (109)-(111)
 
     a = exp(-dt/tau);
     b2 = -expm1(-2.0*dt/tau);
-    derot = fr*b2*(erot_eq-erot);
-    devib = fv*b2*(evib_eq-evib);
+    derot *= b2;
+    devib *= b2;
 
   } else {
 
@@ -841,14 +843,18 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
     // positivity of nu, Kim and Jun (2025b) Eqs. (27)-(31)
     // a clipped nu changes alpha, which changes T^rel, so iterate, and
     //   bisect as for the first-order scheme if that converges slowly
+    // if limit_exchange() acts, T^rel and thus the bound of nu are near 0,
+    //   and the iteration would go to nu = 0, which drops the shear stress;
+    //   bisect at once for the lowest nu, whose b2 allows the exchange
 
     double nulo = nu, nuhi = 0.0;
     for (int iter = 0; iter <= NFIXED+NBISECT; iter++) {
+      int limited = 0;
       double derot_i = derot, devib_i = devib;
       if (b2 > SMALL) {
         if (erot + derot_i/b2 < 0.0) derot_i = -b2*erot;
         if (evib + devib_i/b2 < 0.0) devib_i = -b2*evib;
-        if (etr - (derot_i+devib_i)/b2 <= 0.0) derot_i = devib_i = 0.0;
+        limited = limit_exchange(b2*etr,derot_i,devib_i);
       }
       double rt_rel = rt;
       if (b2 > SMALL) rt_rel = (etr - (derot_i+devib_i)/b2) / (1.5*mass);
@@ -857,6 +863,7 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
       if (nu < nub - SMALL) nulo = nu;
       else if (iter <= NFIXED) break;
       else nuhi = nu;
+      if (limited && iter < NFIXED) iter = NFIXED;
       if (iter < NFIXED) nu = nub;
       else if (iter < NFIXED+NBISECT) nu = 0.5*(nulo+nuhi);
       else nu = nuhi;
@@ -878,16 +885,18 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
   //   proposed there, a negative internal one limits that exchange to
   //   -b2 e, for which e(T^rel) = 0, since the removal would stop a hot
   //   mode from relaxing while its step exceeds b2 e (the first-order
-  //   scheme already removes it there); a negative translational one
-  //   drops both exchanges
-  // so no more than about b2 of a mode's energy is exchanged per step;
+  //   scheme already removes it there); for a negative translational one
+  //   limit_exchange() scales the energy gained by the internal modes
+  // so no more than about b2 of a hot mode's energy is exchanged per step;
   //   for dt >> tau_c the USP alpha tends to -1 and b2 to 0, and the
-  //   relaxation is slower than the Landau-Teller rate
+  //   relaxation is slower than the Landau-Teller rate; for cold modes,
+  //   the iteration above has raised nu and b2 to allow the exchange,
+  //   except in a cell without anisotropy
 
   if (b2 > SMALL) {
     if (erot + derot/b2 < 0.0) derot = -b2*erot;
     if (evib + devib/b2 < 0.0) devib = -b2*evib;
-    if (etr - (derot+devib)/b2 <= 0.0) derot = devib = 0.0;
+    limit_exchange(b2*etr,derot,devib);
   } else derot = devib = 0.0;
 
   double etr_rel = etr, erot_rel = erot, evib_rel = evib;
@@ -935,6 +944,27 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
   c[C_TAU] = tau;
   c[C_EROT] = erot + derot;
   c[C_EVIB] = evib + devib;
+}
+
+/* ----------------------------------------------------------------------
+   limit the energy DEROT + DEVIB that the internal modes take from the
+     translational mode over a step to ETMAX, for which e_tr(T^rel) >= 0
+   only the gains are scaled, by a common factor, a loss of the other mode
+     stays; without any exchange, cold internal modes would never relax,
+     since the state of the cell then stays the same; SPARTA's own choice
+   return 1 if limited, else 0
+------------------------------------------------------------------------- */
+
+int CollideFP::limit_exchange(double etmax, double &derot, double &devib)
+{
+  etmax *= PDFRAC;
+  if (derot + devib <= etmax) return 0;
+  double gain = MAX(derot,0.0) + MAX(devib,0.0);
+  double loss = MIN(derot,0.0) + MIN(devib,0.0);
+  double f = (etmax - loss)/gain;
+  if (derot > 0.0) derot *= f;
+  if (devib > 0.0) devib *= f;
+  return 1;
 }
 
 /* ----------------------------------------------------------------------

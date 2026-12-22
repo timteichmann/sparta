@@ -352,6 +352,7 @@ class CollideFP : public CollideVSS {
   void cell_coeffs(int, double *, double *);
   void cell_props(int, double *, CellProps &);
   void coeffs_fpm(CellProps &, double *, double *);
+  int limit_exchange(double, double &, double &);
   void fp_update_cell(int, int);
   int target_cell(int, double *);
   void ghost_exchange();

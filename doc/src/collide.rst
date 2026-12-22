@@ -279,10 +279,13 @@ time, the energy exchange of that mode is that of a timestep of twice
 the relaxation time, so that the mode ends a timestep past
 equilibrium by at most a quarter of its distance from it for the
 rotation of a diatomic gas, instead of by up to its full distance.
-For timesteps much longer than the mean collision time, the energy
-exchanged per timestep is limited to the relaxed fraction of the
-velocity update, which tends to zero, so that the internal modes
-relax more slowly than at the Landau-Teller rates.
+For timesteps much longer than the mean collision time, the energy that
+an internal mode loses per timestep is limited to the relaxed fraction
+of the velocity update, which tends to zero, so that a mode hotter than
+the translation relaxes more slowly than at the Landau-Teller rate.  If
+colder modes take up more energy than that fraction, the fraction is
+raised, and the relaxation of the shear stress is unchanged as far as
+this fraction allows.
 For timesteps at which the tau-leaping probability of a downward jump
 would exceed 1, the vibrational levels follow the exact solution of the
 master equation over the same relaxation instead, or are sampled from
