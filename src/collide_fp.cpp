@@ -44,6 +44,7 @@
 #include "grid.h"
 #include "domain.h"
 #include "update.h"
+#include "input.h"
 #include "particle.h"
 #include "mixture.h"
 #include "comm.h"
@@ -148,15 +149,15 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
       } else {
         if (iarg+3 > narg) error->all(FLERR,"Illegal collide command");
         hybrid = 1;
-        ktau = atof(arg[iarg+1]);
-        klambda = atof(arg[iarg+2]);
+        ktau = input->numeric(FLERR,arg[iarg+1]);
+        klambda = input->numeric(FLERR,arg[iarg+2]);
         if (ktau <= 0.0 || klambda <= 0.0)
           error->all(FLERR,"Illegal collide command");
         iarg += 3;
       }
     } else if (strcmp(arg[iarg],"nmin") == 0) {
       if (iarg+2 > narg) error->all(FLERR,"Illegal collide command");
-      nmin = atoi(arg[iarg+1]);
+      nmin = input->inumeric(FLERR,arg[iarg+1]);
       if (nmin < 2) error->all(FLERR,"Illegal collide command");
       iarg += 2;
     } else if (strcmp(arg[iarg],"interp") == 0) {
@@ -166,7 +167,7 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
       else if (strcmp(arg[iarg+1],"poly") == 0) {
         if (iarg+3 > narg) error->all(FLERR,"Illegal collide command");
         interp = POLY;
-        porder = atoi(arg[iarg+2]);
+        porder = input->inumeric(FLERR,arg[iarg+2]);
         if (porder != 2 && porder != 4)
           error->all(FLERR,"Illegal collide command");
         iarg++;
