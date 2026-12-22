@@ -265,7 +265,8 @@ colliding pair must then sum to less than 1
 `(Zhang13) <#Zhang13>`_; for constant probabilities (see the
 :doc:`collide <collide>` command) this is checked at the start of a
 run.  Variable probabilities that sum to more than 1 are scaled so that
-they sum to 1.
+they sum to 1; detailed balance then holds only approximately, since the
+scaling of a mode depends on the energies of the others.
 
 The *relax/correct* keyword sets how the relaxation probabilities
 relate to the collision numbers Zrot = 1/rotrel and Zvib = 1/vibrel

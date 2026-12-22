@@ -146,8 +146,10 @@ void CollideVSS::init()
         int pair[2] = {isp,jsp};
         for (int k = 0; k < 2; k++) {
           int sp = pair[k];
-          double prot = species[sp].rotdof ? species[sp].rotrel : 0.0;
-          double pvib = species[sp].vibdof ? species[sp].vibrel[0] : 0.0;
+          double prot = (rotstyle != NONE && species[sp].rotdof) ?
+            species[sp].rotrel : 0.0;
+          double pvib = (vibstyle != NONE && species[sp].vibdof) ?
+            species[sp].vibrel[0] : 0.0;
           if (relax_correct) {
             prot *= 1.0 + species[sp].rotdof/zeta_t;
             pvib *= 1.0 + lambdamax[sp]/zeta_t;
@@ -641,7 +643,7 @@ void CollideVSS::EEXCHANGE_NonReactingEDisposal(Particle::OnePart *ip,
       for (int k = 0; k < 2; k++) {
         Particle::OnePart *p = (k == 0) ? ip : jp;
         int sp = p->ispecies;
-        if (!species[sp].vibdof) continue;
+        if (vibstyle == NONE || !species[sp].vibdof) continue;
         double phi = species[sp].vibrel[0];
         if (relaxflag == VARIABLE) phi = vibrel(sp,E_Dispose+p->evib);
         if (relax_correct) phi *= 1.0 + lambda_vib[sp] / (5.0-2.0*omega);
@@ -655,7 +657,7 @@ void CollideVSS::EEXCHANGE_NonReactingEDisposal(Particle::OnePart *ip,
       for (int k = 0; k < 2; k++) {
         Particle::OnePart *p = (k == 0) ? ip : jp;
         int sp = p->ispecies;
-        if (!species[sp].rotdof) continue;
+        if (rotstyle == NONE || !species[sp].rotdof) continue;
         double phi = species[sp].rotrel;
         if (relaxflag == VARIABLE) phi = rotrel(sp,E_Dispose+p->erot);
         if (relax_correct) phi *= 1.0 + species[sp].rotdof / (5.0-2.0*omega);
