@@ -339,7 +339,11 @@ scheme of `(Kim25a) <#Kim25a>`_, with the vibrational levels advanced
 as for the *first* scheme of a single species.  Like the *first*
 scheme of a single species, it is accurate only for timesteps well
 below the mean collision time: for longer timesteps, the viscosity and
-heat conductivity of the mixture decrease with the timestep.  The
+heat conductivity of the mixture decrease with the timestep.  For
+timesteps of many mean collision times it is also unstable: the shear
+stress of each species changes its sign and grows in each timestep, from
+the statistical noise of the particles up to the largest stress the
+model allows, even in a gas at rest.  The
 *scheme usp* keyword selects instead an extension of the second-order
 scheme of `(Kim25b) <#Kim25b>`_ to the *esfpm* and *esfpm+* mixture
 models, which is specific to SPARTA:
