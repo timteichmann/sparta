@@ -44,6 +44,7 @@ class Collide : protected Pointers {
   virtual void init();
   virtual void setup();
   virtual void collisions();
+  virtual void end_of_run() {}  // called by all procs at end of each run
 
   virtual double vremax_init(int, int) = 0;
   virtual double attempt_collision(int, int, double) = 0;

@@ -115,7 +115,7 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
   CollideVSS(sparta, vss_nargs(narg,arg), arg)
 {
   scheme = USP;
-  scheme_set = 0;
+  dtmax_first = 0.0;
   model = FPM;
   model_set = 0;
   hybrid = 0;
@@ -131,7 +131,6 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
       if (strcmp(arg[iarg+1],"first") == 0) scheme = FIRST;
       else if (strcmp(arg[iarg+1],"usp") == 0) scheme = USP;
       else error->all(FLERR,"Illegal collide command");
-      scheme_set = 1;
       iarg += 2;
     } else if (strcmp(arg[iarg],"model") == 0) {
       if (iarg+2 > narg) error->all(FLERR,"Illegal collide command");
@@ -292,8 +291,6 @@ void CollideFP::init()
 
   // kinetic model: FPM of Kim and Jun (2024a) for a single species by default,
   //   ESFPM of Kim and Jun (2025a) for several species
-  // the mixture models use the first-order time integration of
-  //   Kim and Jun (2025a) Sec. V.A by default
 
   if (!model_set) model = (mixture->nspecies > 1) ? ESFPM : FPM;
   int mixmodel = (model == ESFPM || model == ESFPMPLUS);
@@ -302,10 +299,6 @@ void CollideFP::init()
                "several species");
   if (mixture->nspecies == 1 && mixmodel)
     error->all(FLERR,"Collide fp mixture model used with a single species");
-
-  // default scheme: usp for a single species, first for a mixture
-
-  if (!scheme_set) scheme = (mixture->nspecies > 1) ? FIRST : USP;
 
   if (mixture->nspecies != nmix) {
     delete [] msp;
@@ -410,6 +403,9 @@ void CollideFP::collisions()
       fpmode[icell] = 1;
     else fpmode[icell] = 0;
 
+    if (scheme == FIRST && fpmode[icell] == 1)
+      dtmax_first = MAX(dtmax_first,dt_tauc[icell]);
+
     // reactions of an FP cell, then the moments of its new composition
     // a cell left with too few particles for the FP update skips it
 
@@ -506,6 +502,28 @@ double CollideFP::rot_step(double erot, int xirot, double ktr,
     e += r*r;
   }
   return e;
+}
+
+/* ----------------------------------------------------------------------
+   warn once, over all procs, if scheme first was used in FP cells with a
+     timestep longer than the mean collision time during the run
+   called by Finish on all procs at the end of each run
+------------------------------------------------------------------------- */
+
+void CollideFP::end_of_run()
+{
+  double dtmax;
+  MPI_Allreduce(&dtmax_first,&dtmax,1,MPI_DOUBLE,MPI_MAX,world);
+  dtmax_first = 0.0;
+
+  if (dtmax > 1.0 && comm->me == 0) {
+    char str[256];
+    snprintf(str,256,"Collide fp scheme first used with timesteps of up to "
+             "%g mean collision times during this run, it is inaccurate "
+             "above 1%s, use scheme usp",dtmax,
+             (nmix > 1) ? " and can be unstable for mixtures" : "");
+    error->warning(FLERR,str);
+  }
 }
 
 /* ----------------------------------------------------------------------

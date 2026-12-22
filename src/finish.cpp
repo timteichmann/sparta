@@ -613,10 +613,11 @@ void Finish::end(int flag, double time_multiple_runs)
     }
   }
 
-  // end-of-run diagnostics of the gas reaction model
+  // end-of-run diagnostics of the collision and gas reaction models
   // called on all procs since it may perform collective operations,
   //   after the stats output so its warnings do not interrupt it
 
+  if (collide) collide->end_of_run();
   if (react) react->end_of_run();
 
   if (logfile) fflush(logfile);

@@ -269,12 +269,11 @@ SPARTA: the Milstein scheme of `(Kim24a) <#Kim24a>`_, `(Kim25a)
 <#Kim25a>`_ and `(Kim25b) <#Kim25b>`_ gives the same mean energy, but too
 few particles of high rotational energy.
 
-The *scheme* keyword selects the time integration.  For *usp*, which
-is the default for a single species, the unified stochastic particle
-scheme of `(Kim25b) <#Kim25b>`_ is used, which is second-order
-accurate in time, so that the viscosity, heat conductivity and
-relaxation rates do not depend on the timestep, and the vibrational
-levels are advanced by tau-leaping.
+The *scheme* keyword selects the time integration.  For *usp*, which is
+the default, the unified stochastic particle scheme of `(Kim25b)
+<#Kim25b>`_ is used, which is second-order accurate in time, so that the
+viscosity, heat conductivity and relaxation rates do not depend on the
+timestep, and the vibrational levels are advanced by tau-leaping.
 For timesteps above twice the rotational or vibrational relaxation
 time, the energy exchange of that mode is that of a timestep of twice
 the relaxation time, so that the mode ends a timestep past
@@ -294,7 +293,11 @@ timestep and advances the vibrational levels by the Gillespie
 algorithm, or samples them from their equilibrium distribution if the
 deviation of the mean vibrational energy from its equilibrium value
 decays by more than a factor 1e-12 over the timestep.  It is accurate
-only for timesteps well below the mean collision time.
+only for timesteps well below the mean collision time, and meant for
+verification and for comparison with published results; use *usp* for
+everything else.  SPARTA prints a warning at the end of a run in which
+the timestep exceeded the mean collision time of a Fokker-Planck cell
+with *first*.
 
 If the collision mixture has several species, the mixture model of
 `(Kim25a) <#Kim25a>`_ is used instead of the FPM model.  The particles
@@ -339,19 +342,20 @@ second-order part even of the term halved 5 times, or, for the
 first-order scheme, if the term would change its velocities by more
 than 0.2 of the thermal speed over the timestep.
 
-By default, the mixture model is integrated with the first-order
-scheme of `(Kim25a) <#Kim25a>`_, with the vibrational levels advanced
-as for the *first* scheme of a single species.  Like the *first*
-scheme of a single species, it is accurate only for timesteps well
-below the mean collision time: for longer timesteps, the viscosity and
-heat conductivity of the mixture decrease with the timestep.  For
+With *scheme first*, the mixture model is integrated with the
+first-order scheme of `(Kim25a) <#Kim25a>`_, with the vibrational levels
+advanced as for the *first* scheme of a single species.  Like the
+*first* scheme of a single species, it is accurate only for timesteps
+well below the mean collision time: for longer timesteps, the viscosity
+and heat conductivity of the mixture decrease with the timestep.  For
 timesteps of many mean collision times it is also unstable: the shear
 stress of each species changes its sign and grows in each timestep, from
 the statistical noise of the particles up to the largest stress the
-model allows, even in a gas at rest.  The
-*scheme usp* keyword selects instead an extension of the second-order
-scheme of `(Kim25b) <#Kim25b>`_ to the *esfpm* and *esfpm+* mixture
-models, which is specific to SPARTA:
+model allows, even in a gas at rest.
+
+The default *scheme usp* is an extension of the second-order scheme of
+`(Kim25b) <#Kim25b>`_ to the *esfpm* and *esfpm+* mixture models, which
+is specific to SPARTA:
 
 * The shear stresses of all species after the timestep are those of
   the trapezoidal rule for their production terms in `(Kim25a)
@@ -652,12 +656,11 @@ timesteps if the timestep is much longer than the mean collision time,
 and reactions of these products are then too frequent.  For dissociation
 of nitrogen at 8000 K, the number of reactions agrees with DSMC within
 about 4% for timesteps up to 33 mean collision times, and is 10% too
-high at 66 and 20% at 110.  Fokker-Planck cells also need more particles
-than DSMC cells: in a shock tube of reacting air with 240 particles per
-cell, they give about 3% fewer oxygen atoms than DSMC, and less than 1%
-fewer with 730.
-With *scheme first*, which is the default for mixtures, chemistry needs
+high at 66 and 20% at 110.  With *scheme first*, chemistry needs
 timesteps below the mean collision time, see above.
+Fokker-Planck cells also need more particles than DSMC cells: in a shock
+tube of reacting air with 240 particles per cell, they give about 3%
+fewer oxygen atoms than DSMC, and less than 1% fewer with 730.
 
 
 ----------
@@ -700,9 +703,9 @@ styles, it supports only *tce*.
 
 Style = none is the default (no collisions).  If the vss style is
 specified, then relax = constant is the default.  For the fp style,
-the defaults are relax = constant, hybrid = no, nmin = 3, interp = no,
-and for a single species model = fpm and scheme = usp, for a collision
-mixture with several species model = esfpm and scheme = first.
+the defaults are relax = constant, scheme = usp, hybrid = no, nmin = 3,
+interp = no, and model = fpm for a single species or model = esfpm for a
+collision mixture with several species.
 
 
 ----------

@@ -64,6 +64,7 @@ class CollideFP : public CollideVSS {
   virtual ~CollideFP();
   virtual void init();
   virtual void collisions();
+  virtual void end_of_run();
 
   // per-cell results of the last collision step
   // allocated for owned cells
@@ -76,7 +77,8 @@ class CollideFP : public CollideVSS {
 
  protected:
   int scheme;           // FIRST or USP time integration
-  int scheme_set;       // 1 if the scheme keyword was used
+  double dtmax_first;   // largest dt/tau_c of an FP cell with scheme FIRST
+                        //   during the run
   int model;            // kinetic model: FPM, ESFPM or ESFPMPLUS
   int model_set;        // 1 if the model keyword was used
   int hybrid;           // 1 if cells switch between FP and DSMC
@@ -428,6 +430,13 @@ E: Collide fp cell has no energy left after reactions
 
 All particles of a grid cell have the same velocity after the reactions
 of a timestep.  This should not happen.
+
+W: Collide fp scheme first used with timesteps of up to %g mean collision
+   times during this run
+
+The first-order scheme is only accurate for timesteps well below the mean
+collision time, and for mixtures it is unstable for timesteps of many mean
+collision times.  Use scheme usp or a smaller timestep.
 
 E: Collide fp does not support the ambipolar approximation
 
