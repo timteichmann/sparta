@@ -50,6 +50,7 @@
 #include "comm.h"
 #include "irregular.h"
 #include "random_knuth.h"
+#include "random_xoshiro.h"
 #include "math_const.h"
 #include "memory.h"
 #include "error.h"
@@ -82,6 +83,7 @@ enum{C_VX,C_VY,C_VZ,      // mean velocity
      C_EROT=NGHOST,       // expected mean rotational energy after step
      C_EVIB,              // expected mean vibrational energy after step
      C_NU,                // nu of Lambda
+     C_RT,                // R T_tr
      NCOEF};
 
 // indices of cell moments
@@ -215,6 +217,8 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
   chemused = NULL;
   nused = maxused = 0;
 
+  rng = NULL;
+
   irregular = NULL;
   maxsend = maxrecv = 0;
   proclist = NULL;
@@ -263,6 +267,7 @@ CollideFP::~CollideFP()
   memory->destroy(fricsol);
   chem_free();
   delete irregular;
+  delete rng;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -331,6 +336,15 @@ void CollideFP::init()
     mghost = MH_N + MS_N*nmix;
     mncoef = mghost + 2*nmix;
     if (nmix > 1) memory->create(mcoef,maxcell,mncoef,"collide:mcoef");
+  }
+
+  // fast generator for the velocities, seeded by that of CollideVSS
+
+  if (!rng) {
+    uint64_t seed = static_cast<uint64_t> (random->uniform()*4294967296.0);
+    seed = (seed << 32) ^
+      static_cast<uint64_t> (random->uniform()*4294967296.0);
+    rng = new RanXoshiro(seed);
   }
 
   chem_init();
@@ -496,10 +510,10 @@ double CollideFP::rot_step(double erot, int xirot, double ktr,
                            double a, double b)
 {
   double sigma = sqrt(0.5*MAX(ktr,0.0))*b;
-  double r = sqrt(MAX(erot,0.0))*a + sigma*random->gaussian();
+  double r = sqrt(MAX(erot,0.0))*a + sigma*rng->gaussian();
   double e = r*r;
   for (int k = 1; k < xirot; k++) {
-    r = sigma*random->gaussian();
+    r = sigma*rng->gaussian();
     e += r*r;
   }
   return e;
@@ -630,7 +644,9 @@ void CollideFP::cell_props(int isp, double *mom, CellProps &cp)
   // temperatures, Kim and Jun (2024a) Eqs. (6)-(7)
   // RT = k T_tr / m, T_vib from the mean level
 
-  double rt = (mom[M_PXX] + mom[M_PYY] + mom[M_PZZ]) / 3.0;
+  // MAX: roundoff if all particles have the same velocity
+
+  double rt = MAX((mom[M_PXX] + mom[M_PYY] + mom[M_PZZ]) / 3.0,0.0);
   double ttr = rt * mass / boltz;
   double trot = xirot ? 2.0*mom[M_EROT] / (xirot*boltz) : 0.0;
   double tvib = vibflag ? tvib_from_level(mom[M_LEV],thetav) : 0.0;
@@ -932,6 +948,7 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
   c[C_VY] = mom[M_VY];
   c[C_VZ] = mom[M_VZ];
   c[C_RTREL] = rt_rel;
+  c[C_RT] = rt;
   for (int k = 0; k < 6; k++) c[C_S0+k] = pi6[k] - ((k < 3) ? rt : 0.0);
   c[C_NU] = nu;
   c[C_A] = a;
@@ -986,14 +1003,8 @@ void CollideFP::fp_update_cell(int icell, int np)
 
   grow_fp_perparticle(np);
 
-  int n = 0;
   int ip = grid->cinfo[icell].first;
-  while (ip >= 0) {
-    fplist[n++] = ip;
-    ip = next[ip];
-  }
-
-  int isp = particles[fplist[0]].ispecies;
+  int isp = particles[ip].ispecies;
   double mass = species[isp].mass;
   int xirot = (rotstyle == NONE) ? 0 : species[isp].rotdof;
   int vibflag = (vibstyle == DISCRETE && species[isp].vibdof == 2);
@@ -1004,24 +1015,11 @@ void CollideFP::fp_update_cell(int icell, int np)
 
   // pre-step cell state for the conservative correction
 
-  double vold[3] = {0.0,0.0,0.0};
-  double etrold = 0.0, erotold = 0.0, evibold = 0.0;
-  for (int i = 0; i < np; i++) {
-    double *v = particles[fplist[i]].v;
-    vold[0] += v[0]; vold[1] += v[1]; vold[2] += v[2];
-  }
-  vold[0] /= np; vold[1] /= np; vold[2] /= np;
-  for (int i = 0; i < np; i++) {
-    Particle::OnePart *p = &particles[fplist[i]];
-    double dx = p->v[0]-vold[0], dy = p->v[1]-vold[1], dz = p->v[2]-vold[2];
-    etrold += dx*dx + dy*dy + dz*dz;
-    erot_old[i] = p->erot;
-    evib_old[i] = p->evib;
-    lev_old[i] = vibflag ? static_cast<int> (floor(p->evib/kthetav + 0.5)) : 0;
-    erotold += p->erot;
-    evibold += p->evib;
-  }
-  etrold *= 0.5*mass;
+  double *cown = coef[icell];
+  double vold[3] = {cown[C_VX],cown[C_VY],cown[C_VZ]};
+  double rt = cown[C_RT];
+  double etrold = 1.5*mass*np*rt;
+  double erotold = 0.0, evibold = 0.0;
 
   // stochastic update of each particle
   // with random interpolation, coefficients of the cell containing
@@ -1041,30 +1039,42 @@ void CollideFP::fp_update_cell(int icell, int np)
   //   cell, and one whose reconstructed k T_rot^rel or target level is
   //   negative keeps that of the own cell; SPARTA's own choices
 
+  int npoly = (interp == POLY) ? poly_gather(icell) : 0;
+  int internal = (xirot || vibflag);
   double val[NPOLY],lpoly[6];
+  double *c = cown;
+  double a = c[C_A], b = c[C_B], q = c[C_QVIB], ktr = c[C_KTROT];
+  double *cu = &c[C_VX];
+  double *cl = &c[C_L00];
 
   for (int i = 0; i < np; i++) {
-    Particle::OnePart *p = &particles[fplist[i]];
-    int jcell = icell;
-    if (interp == RANDOM) {
-      jcell = target_cell(icell,p->x);
-      if (jcell < 0 || !coefvalid[jcell]) jcell = icell;
-    }
-    double *c = coef[jcell];
-    double a = c[C_A];
-    double b = c[C_B];
-    double *cu = &c[C_VX];
-    double *cl = &c[C_L00];
-    double ktr = c[C_KTROT];
-    double q = c[C_QVIB];
+    Particle::OnePart *p = &particles[ip];
+    fplist[i] = ip;
+    ip = next[ip];
 
-    if (interp == POLY && poly_eval(icell,p->x,val)) {
-      if (val[C_KTROT] >= 0.0) ktr = val[C_KTROT];
-      if (val[C_QVIB] >= 0.0) q = val[C_QVIB];
+    if (interp == RANDOM) {
+      int jcell = target_cell(icell,p->x);
+      if (jcell < 0 || !coefvalid[jcell]) jcell = icell;
+      c = coef[jcell];
+      a = c[C_A];
+      b = c[C_B];
+      cu = &c[C_VX];
+      cl = &c[C_L00];
+      ktr = c[C_KTROT];
+      q = c[C_QVIB];
+    } else if (npoly) {
+      poly_eval(icell,p->x,npoly,val);
+      if (internal) {
+        double qpoly = qvib_from_level(val[C_QVIB]);
+        ktr = (val[C_KTROT] >= 0.0) ? val[C_KTROT] : c[C_KTROT];
+        q = (qpoly >= 0.0) ? qpoly : c[C_QVIB];
+      }
       double nu = c[C_NU];
       double lam[6];
-      for (int k = 0; k < 6; k++)
-        lam[k] = nu*val[C_S0+k] + ((k < 3) ? val[C_RTREL] : 0.0);
+      for (int k = 0; k < 6; k++) lam[k] = nu*val[C_S0+k];
+      for (int k = 0; k < 3; k++) lam[k] += val[C_RTREL];
+      cu = &c[C_VX];
+      cl = &c[C_L00];
       if (val[C_RTREL] > 0.0 && cholesky3(lam,lpoly)) {
         cu = &val[C_VX];
         cl = lpoly;
@@ -1072,15 +1082,30 @@ void CollideFP::fp_update_cell(int icell, int np)
     }
 
     // velocity, Kim and Jun (2024a) Eq. (106) or Kim and Jun (2025b) Eq. (14)
-    // cl = L00, L10, L11, L20, L21, L22
+    // cl = L00, L10, L11, L20, L21, L22, w = noise
 
-    double g0 = random->gaussian();
-    double g1 = random->gaussian();
-    double g2 = random->gaussian();
+    double g0 = rng->gaussian();
+    double g1 = rng->gaussian();
+    double g2 = rng->gaussian();
+    double w0 = b*(cl[0]*g0);
+    double w1 = b*(cl[1]*g0 + cl[2]*g1);
+    double w2 = b*(cl[3]*g0 + cl[4]*g1 + cl[5]*g2);
     double *v = p->v;
-    v[0] = cu[0] + a*(v[0]-cu[0]) + b*(cl[0]*g0);
-    v[1] = cu[1] + a*(v[1]-cu[1]) + b*(cl[1]*g0 + cl[2]*g1);
-    v[2] = cu[2] + a*(v[2]-cu[2]) + b*(cl[3]*g0 + cl[4]*g1 + cl[5]*g2);
+    v[0] = cu[0] + a*(v[0]-cu[0]) + w0;
+    v[1] = cu[1] + a*(v[1]-cu[1]) + w1;
+    v[2] = cu[2] + a*(v[2]-cu[2]) + w2;
+
+    if (!internal) {
+      erotold += p->erot;
+      evibold += p->evib;
+      continue;
+    }
+
+    erot_old[i] = p->erot;
+    evib_old[i] = p->evib;
+    lev_old[i] = vibflag ? static_cast<int> (floor(p->evib/kthetav + 0.5)) : 0;
+    erotold += p->erot;
+    evibold += p->evib;
 
     // rotational energy
 
@@ -1114,7 +1139,7 @@ void CollideFP::fp_update_cell(int icell, int np)
   // conservative correction, Kim and Jun (2024a) Sec. 4.4, with this cell's
   //   expected energies
 
-  double *c = coef[icell];
+  c = cown;
 
   // rotation: scale to the expected energy, Kim and Jun (2024a) Eq. (112)
 
@@ -1128,9 +1153,7 @@ void CollideFP::fp_update_cell(int icell, int np)
       for (int i = 0; i < np; i++) particles[fplist[i]].erot *= chi;
       erotnew = target;
     } else erotnew = esum;
-  } else {
-    for (int i = 0; i < np; i++) erotnew += particles[fplist[i]].erot;
-  }
+  } else erotnew = erotold;
 
   // vibration: add or remove quanta at random particles until the
   //   total level equals the expected one, Kim and Jun (2024a)
@@ -1143,11 +1166,11 @@ void CollideFP::fp_update_cell(int icell, int np)
       itotal += static_cast<int>
         (floor(particles[fplist[i]].evib/kthetav + 0.5));
     int itarget = static_cast<int>
-      (np*c[C_EVIB]/kthetav + random->uniform());
+      (np*c[C_EVIB]/kthetav + rng->uniform());
     int idelta = itarget - itotal;
     while (idelta != 0) {
       if (idelta < 0 && itotal == 0) break;
-      int i = static_cast<int> (np*random->uniform());
+      int i = static_cast<int> (np*rng->uniform());
       if (i >= np) i = np-1;
       Particle::OnePart *p = &particles[fplist[i]];
       int lev = static_cast<int> (floor(p->evib/kthetav + 0.5));
@@ -1165,9 +1188,7 @@ void CollideFP::fp_update_cell(int icell, int np)
       if (vibmode) vibmode[fplist[i]][0] = lev;
     }
     evibnew = itotal*kthetav;
-  } else {
-    for (int i = 0; i < np; i++) evibnew += particles[fplist[i]].evib;
-  }
+  } else evibnew = evibold;
 
   // velocity: restore the old mean velocity and scale the thermal
   //   velocities so that the total energy is conserved, Kim and Jun (2024a)
@@ -1192,7 +1213,7 @@ void CollideFP::fp_update_cell(int icell, int np)
 
   double etrtarget = etrold + erotold + evibold - erotnew - evibnew;
   if (etrtarget < 0.0 || etrstar <= 0.0) {
-    for (int i = 0; i < np; i++) {
+    if (internal) for (int i = 0; i < np; i++) {
       Particle::OnePart *p = &particles[fplist[i]];
       p->erot = erot_old[i];
       p->evib = evib_old[i];
@@ -1242,7 +1263,7 @@ int CollideFP::target_cell(int icell, double *x)
       xs[d] = x[d];
       continue;
     }
-    xs[d] = x[d] + (hi[d]-lo[d])*(random->uniform()-0.5);
+    xs[d] = x[d] + (hi[d]-lo[d])*(rng->uniform()-0.5);
     if (xs[d] < lo[d] || xs[d] >= hi[d]) inside = 0;
   }
   if (inside) return icell;
@@ -1713,28 +1734,47 @@ int CollideFP::poly_weights(int icell, double *x, double *wt)
 }
 
 /* ----------------------------------------------------------------------
-   cell values U, R T^rel, sigma/rho, k T_rot^rel and q_vib (entries 0
-     to NPOLY-1 of coef) at position X in owned cell Icell from its
-     polynomial reconstruction, Kim, Kim and Jun (2024) Sec. III C,
-     q_vib via qvib_from_level(), written to Val
-   return 0 if the cell has no stencil
+   copy the cell values of the stencil of cell Icell to polyval, row by
+     row, with the target level q/(1-q) in place of q_vib
+   return the number of stencil cells, 0 for no reconstruction
 ------------------------------------------------------------------------- */
 
-int CollideFP::poly_eval(int icell, double *x, double *val)
+int CollideFP::poly_gather(int icell)
+{
+  int *ord = stenord[icell];
+  if (!ord[0] && !ord[1] && !ord[2]) return 0;
+
+  int n = (ord[0]+1)*(ord[1]+1)*(ord[2]+1);
+  int *st = sten[icell];
+  for (int k = 0; k < n; k++) {
+    double *c = coef[st[k]];
+    double *val = &polyval[k*NPOLY];
+    for (int q = 0; q < NPOLY; q++) val[q] = c[q];
+    val[C_QVIB] = c[C_QVIB]/(1.0-c[C_QVIB]);
+  }
+  return n;
+}
+
+/* ----------------------------------------------------------------------
+   reconstruct the first NPOLY entries of the coefficient vector at
+     position X in cell Icell from the N stencil values of poly_gather(),
+     Kim, Kim and Jun (2024) Eqs. (17)-(24)
+   the last entry is the target level, for qvib_from_level()
+------------------------------------------------------------------------- */
+
+void CollideFP::poly_eval(int icell, double *x, int n, double *val)
 {
   double wt[125];
-  int nw = poly_weights(icell,x,wt);
-  if (!nw) return 0;
+  poly_weights(icell,x,wt);
 
-  for (int q = 0; q < NPOLY; q++) val[q] = 0.0;
-  int *st = sten[icell];
-  for (int k = 0; k < nw; k++) {
-    double *c = coef[st[k]];
-    for (int q = 0; q < C_QVIB; q++) val[q] += wt[k]*c[q];
-    val[C_QVIB] += wt[k]*c[C_QVIB]/(1.0-c[C_QVIB]);
+  double sum[NPOLY];
+  for (int q = 0; q < NPOLY; q++) sum[q] = wt[0]*polyval[q];
+  for (int k = 1; k < n; k++) {
+    double *c = &polyval[k*NPOLY];
+    double w = wt[k];
+    for (int q = 0; q < NPOLY; q++) sum[q] += w*c[q];
   }
-  val[C_QVIB] = qvib_from_level(val[C_QVIB]);
-  return 1;
+  for (int q = 0; q < NPOLY; q++) val[q] = sum[q];
 }
 
 /* ----------------------------------------------------------------------
@@ -1852,9 +1892,9 @@ int CollideFP::vib_ssa(int lev, double q, double tau, double t)
     double rdn = lev*w10;
     double rtot = rup + rdn;
     if (rtot <= 0.0) break;
-    time -= log(random->uniform())/rtot;
+    time -= log(1.0-rng->uniform())/rtot;
     if (time > t) break;
-    if (random->uniform()*rtot < rup) lev++;
+    if (rng->uniform()*rtot < rup) lev++;
     else lev--;
   }
   return lev;
@@ -1897,7 +1937,7 @@ int CollideFP::sample_binomial(int n, double p)
   if (p <= 0.0) return 0;
   int k = 0;
   for (int i = 0; i < n; i++)
-    if (random->uniform() < p) k++;
+    if (rng->uniform() < p) k++;
   return k;
 }
 
@@ -1912,7 +1952,7 @@ int CollideFP::sample_negbinomial(int r, double p)
   double lq = log1p(-p);
   int k = 0;
   for (int i = 0; i < r; i++)
-    k += static_cast<int> (floor(log(random->uniform())/lq));
+    k += static_cast<int> (floor(log(1.0-rng->uniform())/lq));
   return k;
 }
 
@@ -1927,11 +1967,12 @@ int CollideFP::cholesky3(double *m, double *l)
 {
   if (m[0] <= 0.0) return 0;
   l[0] = sqrt(m[0]);
-  l[1] = m[3]/l[0];
+  double linv = 1.0/l[0];
+  l[1] = m[3]*linv;
   double d = m[1] - l[1]*l[1];
   if (d <= 0.0) return 0;
   l[2] = sqrt(d);
-  l[3] = m[4]/l[0];
+  l[3] = m[4]*linv;
   l[4] = (m[5] - l[3]*l[1])/l[2];
   d = m[2] - l[3]*l[3] - l[4]*l[4];
   if (d <= 0.0) return 0;

@@ -302,6 +302,8 @@ class CollideFP : public CollideVSS {
   void chem_conserve(int);
   int chem_cell(int, int);
 
+  class RanXoshiro *rng;        // fast random numbers of the FP update
+
   // ghost exchange for random and polynomial interpolation
 
   class Irregular *irregular;
@@ -322,6 +324,8 @@ class CollideFP : public CollideVSS {
   double pw[2][5][5][5];  // weights of order 2 (0) and 4 (1):
                           //   w_r(xi) = sum_k pw[.][m][k][r] xi^k for the
                           //   window starting at offset m - order
+  double polyval[125*12];  // values of the stencil cells of the current
+                        //   cell, NPOLY per cell
   double **pwr;         // per owned cell of an axisymmetric model: the
                         //   radial weights pw of its stencil in y
 
@@ -362,7 +366,8 @@ class CollideFP : public CollideVSS {
   int poly_build(int, int);
   int poly_lookup(int, int *);
   int poly_weights(int, double *, double *);
-  int poly_eval(int, double *, double *);
+  int poly_gather(int);
+  void poly_eval(int, double *, int, double *);
   int poly_eval_mix(int, int, double *, double, double *);
   double qvib_from_level(double);
 

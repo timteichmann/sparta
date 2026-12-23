@@ -45,6 +45,7 @@
 #include "particle.h"
 #include "mixture.h"
 #include "random_knuth.h"
+#include "random_xoshiro.h"
 #include "math_const.h"
 #include "memory.h"
 #include "error.h"
@@ -1485,9 +1486,9 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
           nl[i] = chi[SYM[i][0]]*dc[0] + chi[SYM[i][1]]*dc[1] +
             chi[SYM[i][2]]*dc[2] + gam[i]*ds;
       }
-      double g0 = random->gaussian();
-      double g1 = random->gaussian();
-      double g2 = random->gaussian();
+      double g0 = rng->gaussian();
+      double g1 = rng->gaussian();
+      double g2 = rng->gaussian();
       double vd[3];
       if (usepoly)
         for (int i = 0; i < 3; i++)
@@ -1586,11 +1587,11 @@ void CollideFP::mix_correct(int np, double *eold)
       for (int n = 0; n < s.np; n++)
         itotal += static_cast<int>
           (floor(particles[fplist[s.first+n]].evib/kthetav + 0.5));
-      int itarget = static_cast<int> (s.np*s.levexp + random->uniform());
+      int itarget = static_cast<int> (s.np*s.levexp + rng->uniform());
       int idelta = itarget - itotal;
       while (idelta != 0) {
         if (idelta < 0 && itotal == 0) break;
-        int n = static_cast<int> (s.np*random->uniform());
+        int n = static_cast<int> (s.np*rng->uniform());
         if (n >= s.np) n = s.np-1;
         Particle::OnePart *p = &particles[fplist[s.first+n]];
         int lev = static_cast<int> (floor(p->evib/kthetav + 0.5));
