@@ -533,13 +533,33 @@ the Fokker-Planck model, which needs the moments of the particle
 velocities in the cell.  Cells with fewer particles use DSMC.  The
 default is 3.
 
-The correction of the particles that conserves the momentum and energy of
-a cell slows the relaxation of the stress and heat flux in a cell with
-few particles.  The viscosity is too high by a fraction of about 2/N for
-N particles per cell, e.g. 10% for 20 and 2% for 100, and the heat
-conductivity by a smaller one, for timesteps below the mean collision
-time.  DSMC has no such error, so the Fokker-Planck model needs more
-particles per cell.
+The published models hold for many particles per cell.  For N particles,
+their shear stress and heat flux relax too slowly, by a fraction of the
+order of 1/N, since the correction that conserves the momentum and energy
+of the cell also scales the thermal velocities, and since the mean
+velocity of the cell carries a part of the stress and heat flux that
+does not relax.  The velocity distribution in equilibrium also has too
+few fast particles, since the anisotropic diffusion damps the stress that
+the particles of a cell have by chance.  With *scheme usp*, SPARTA
+corrects this for a single species:
+
+* The random increments of the velocities are made orthogonal to the
+  thermal velocities, over the particles of the cell, and only the
+  increments are scaled to conserve the energy.
+* The decay factor and the diffusion tensor are those for which the shear
+  stress and heat flux of the gas relax at the rates of its viscosity
+  and heat conductivity for the N of the cell.
+* The thermal velocities decay with a random traceless matrix in
+  addition, the same for all particles of the cell, which restores the
+  fluctuations of the shear stress in equilibrium.
+* The exchange of energy between the translational, rotational and
+  vibrational modes has a random part, which restores the fluctuations of
+  the energies in equilibrium.
+
+DSMC has no such errors.  The remaining ones are given below.  *Scheme
+first* and mixtures have none of these corrections, and viscosities that
+are too high by a fraction of about 2/N, e.g. 10% for 20 particles per
+cell and 2% for 100.
 
 The *interp* keyword sets how the cell values are interpolated to the
 particle positions.  For *no*, which is the default, each particle uses
@@ -621,14 +641,14 @@ length scales of the flow are much larger than both.  The cost of DSMC
 grows with the number of collisions in a timestep, that of the
 Fokker-Planck model hardly does.  For argon with 100 particles per cell
 on one processor, an update costs as much as one of DSMC at a timestep
-of about 0.7 mean collision times without interpolation, 1.1 with
-*interp random*, 2 with *poly 2* and 3 with *poly 4*.
+of about 0.5 mean collision times without interpolation, 0.9 with
+*interp random*, 1.4 with *poly 2* and 2 with *poly 4*.
 
 The figure and the tables compare both for heated Couette flow of argon
 between walls a distance L apart, at 273 K and 546 K and moving at 150
 m/s in opposite directions, with 100 particles per cell.  The errors are
-those against DSMC with fine cells and timesteps.  They include that
-from the number of particles and scatter by up to about 2%.
+those against DSMC with fine cells and timesteps.  They scatter by up to
+about 2%.
 
 .. image:: JPG/collide_fp_dsmc.png
    :align: center
@@ -645,21 +665,21 @@ collision times, grow together:
 =====================  ========  ===========  =========  ===============  ===============
 cell size = timestep   lambda/L  DSMC         *fp*       *interp random*  *interp poly 2*
 =====================  ========  ===========  =========  ===============  ===============
-1                      0.1       8 / 3        4 / 2      3 / 2            2 / 1
-1                      0.03      9 / 4        4 / 2      2 / 2            2 / 1
-1                      0.01      6 / 3        3 / 2      2 / 3            1 / 1
-2                      0.1       24 / 10      9 / 6      5 / 3            3 / 3
-2                      0.03      26 / 11      8 / 5      3 / 4            3 / 2
-2                      0.01      27 / 12      10 / 5     2 / 2            4 / 1
-4                      0.03      85 / 38      38 / 17    11 / 7           4 / 4
-4                      0.01      88 / 38      37 / 14    5 / 5            1 / 3
-8                      0.03      207 / 99     154 / 29   52 / 15          22 / 10
-8                      0.01      240 / 112    173 / 25   28 / 12          9 / 8
+1                      0.1       8 / 3        1 / 1      1 / 1            0 / 0
+1                      0.03      9 / 4        1 / 2      -2 / 1           -1 / 0
+1                      0.01      6 / 3        1 / 2      -2 / 0           -1 / 0
+2                      0.1       24 / 10      7 / 4      3 / 2            1 / 1
+2                      0.03      26 / 11      7 / 5      0 / 1            -1 / 1
+2                      0.01      27 / 12      4 / 5      -1 / 2           -4 / -1
+4                      0.03      85 / 38      37 / 16    8 / 6            0 / 4
+4                      0.01      88 / 38      34 / 16    2 / 2            -2 / 2
+8                      0.03      207 / 99     151 / 25   53 / 11          19 / 6
+8                      0.01      240 / 112    168 / 19   24 / 8           8 / 2
 =====================  ========  ===========  =========  ===============  ===============
 
 With *scheme first*, cells of 1/3 mean free path and a Knudsen number of
-0.03, the shear stress is 6% too low at a timestep of 0.5 mean collision
-times and 29% at 2 (b).
+0.03, the shear stress is 7% too low at a timestep of 0.5 mean collision
+times and 30% at 2, while it is within 1% with *scheme usp* (b).
 
 The error from the number of particles, at a Knudsen number of 0.1 with
 resolved cells and timesteps, in percent of the wall shear stress:
@@ -668,8 +688,12 @@ resolved cells and timesteps, in percent of the wall shear stress:
 particles per cell  10     20     50     200    800
 ==================  =====  =====  =====  =====  =====
 DSMC                -0.8   -0.1   0.1    0.0    0.5
-*fp*                18.5   9.6    3.7    0.7    -0.2
+*fp*                0.6    0.0    -0.3   -0.5   -0.6
 ==================  =====  =====  =====  =====  =====
+
+The energy flux is within about 1%.  For nitrogen, the shear stress is
+within 1% too, but the energy flux is 3% too low with 200 particles per
+cell and 6% with 10.
 
 In a shock tube of argon with a density ratio of 8, cells and timestep are
 fixed and the density is scaled.  At the lowest density, they resolve the
@@ -680,15 +704,15 @@ processors was:
 density of the driver gas   1e22   1e23   1e24   1e25
 ==========================  =====  =====  =====  =====
 timestep / collision time   0.23   2.3    23     230
-DSMC                        14     50     315    not run
-*fp*                        23     22     20     20
-*fp* with *hybrid 0.5 3.0*  18     21     20     20
+DSMC                        13     48     307    not run
+*fp*                        20     19     18     18
+*fp* with *hybrid 0.5 3.0*  17     19     18     18
 ==========================  =====  =====  =====  =====
 
 The profiles of density, velocity and temperature of all these runs have
 similar errors, 0.8 to 3%, against DSMC with fine cells or, for the upper
 two densities, the exact solution of the Euler equations.  The hybrid
-thus costs about 30% more than DSMC where that is cheaper, and as much as
+thus costs about 25% more than DSMC where that is cheaper, and as much as
 the Fokker-Planck model elsewhere.
 
 For a mixture of species with different masses, use *model esfpm+*.  For

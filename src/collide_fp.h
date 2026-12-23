@@ -99,6 +99,7 @@ class CollideFP : public CollideVSS {
   int npmax_fp;         // allocated length of per-particle scratch
   double *erot_old,*evib_old;
   int *lev_old;
+  double **noise;       // noise of the velocities, scheme USP
   int *fplist;          // particle indices of an FP cell
 
   // mixture model, used when the collision mixture has several species
@@ -338,11 +339,14 @@ class CollideFP : public CollideVSS {
     double mass;                // particle mass
     int xirot,vibflag;          // rotational DOF, 1 for discrete vibration
     double thetav;              // vibrational temperature
+    double np;                  // # of particles
     double rt;                  // k T_tr / m
     double ttr,trot,tvib;       // temperatures
     double tsafe;               // T_tr, at least SMALL
+    double teq;                 // temperature of the internal modes in
+                                //   equilibrium with T_tr, scheme USP
     double etr,erot,evib;       // mean energies per particle
-    double erot_eq,evib_eq;     // their equilibrium values at T_tr
+    double erot_eq,evib_eq;     // their equilibrium values at teq
     double mu_p;                // VSS viscosity / pressure
     double tauc;                // mean collision time
     double prandtl;             // Eucken Prandtl number
@@ -356,6 +360,12 @@ class CollideFP : public CollideVSS {
   void cell_coeffs(int, double *, double *);
   void cell_props(int, double *, CellProps &);
   void coeffs_fpm(CellProps &, double *, double *);
+  void exchange_noise(double, double, double, double, double, double, double,
+                      double, double, double, double *);
+  double vib_shift(double, double, double);
+  void random_strain(double, double, double, double *, double *);
+  double strain_decay(double, double, double, double, double &);
+  double decay_factor(double, double, double, double);
   int limit_exchange(double, double &, double &);
   void fp_update_cell(int, int);
   int target_cell(int, double *);
