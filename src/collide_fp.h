@@ -47,11 +47,11 @@ namespace SPARTA_NS {
 //     exchange of scheme FIRST; a model with another relaxation time
 //     changes them there
 //   the model function (for scheme USP mix_coeffs_usp(), called after
-//     mix_stress_trap(), and for ESFPM+ after mix_heat_trap(), with
-//     mix_nonlinear_usp() for the drift) sets per species tau, chol, ktrot, qvib,
-//     erotexp, levexp, the internal decay factors arot, brot, b2vib and
-//     tauvupd, and nlflag, and chi and gam if nlflag = 1, and for
-//     scheme USP alpha and b2, which mix_pack() stores
+//     mix_stress_trap(), and for ESFPM+ after mix_heat_trap()) sets per
+//     species tau, chol, ktrot, qvib, erotexp, levexp, the internal decay
+//     factors arot, brot, b2vib and tauvupd, and nlflag, and chi and gam
+//     if nlflag = 1, and for scheme USP alpha and b2, em, gd and estr,
+//     which mix_pack() stores
 // gas-phase reactions: chem_cell() performs those of an FP cell before
 //   its update, see collide_fp_react.cpp
 // a new model adds an enum value in both .cpp files, its keyword in
@@ -121,6 +121,32 @@ class CollideFP : public CollideVSS {
     double sig[6];              // sigma^_ij, per volume
     double hred[3];             // reduced heat flux h^_i, per volume
     double tauc;                // mean collision time
+    double hn,qm;               // 1/np, share of one particle in the mass
+                                //   of the cell, 0 for scheme first
+    double f3;                  // third moment about vmix relative to that
+                                //   of the gas
+    double rateself;            // collision rate with its own species
+    double tgas;                // T^_tr of the gas
+    double tdrive;              // T_mix that drives the internal exchange
+    double fhred;               // reduced heat flux of the gas relative to
+                                //   hred
+    double uran[3];             // random parts over the step, scheme usp:
+    double eran;                //   of unew, the translational energy of
+    double rotran,levran;       //   all particles, and per particle the
+                                //   rotational energy and level
+    double dmv,muv;             // parts of the third moment carried by vmix
+                                //   and u^, see mix_stress_trap()
+    double raq;                 // decay factor of its third moment, ESFPM+
+    double rrvar;               // relative variance of its stress left
+                                //   from the old stresses
+    double em[9];               // change of the decay factor alpha of the
+                                //   thermal velocities by the random strain
+                                //   and the map of usp_map()
+    double gd[3];               // drift of usp_drift()
+    double estr;                // energy of em per particle
+    double pth[6];              // <C~_i C~_j> after the step
+    double sv[3],sw[3];         // sums over the decayed velocities and
+    double svv,svw,sww;         //   the noise, and of their products
     double taurot,tauvib;       // internal relaxation times
     double crot,cvib;           // internal heat capacities
     double trot,tvib;           // internal temperatures
@@ -173,7 +199,7 @@ class CollideFP : public CollideVSS {
 
   // layout of mcoef of a cell: the mixture velocity, then MS_N entries
   //   per mixture species, all sent to ghost cells (mghost in all), then
-  //   2 per species for the conservative correction of the cell itself
+  //   MT_N per species for the cell itself
 
   enum{MH_VX,MH_VY,MH_VZ,MH_N};
   enum{MS_NP,                   // # of particles of the species
@@ -193,6 +219,16 @@ class CollideFP : public CollideVSS {
        MS_LAM=MS_GAM+3,         // tau D_ij = L L^T of MS_CHOL, 6 entries,
                                 //   for interp poly
        MS_N=MS_LAM+6};
+  enum{MT_EROT,MT_LEV,          // expected rotational energy and level
+       MT_LEVRAN,               // random part of the level
+       MT_ERAN,                 // random part of the translational energy
+       MT_URAN,                 // random part of unew, 3 entries
+       MT_EM=MT_URAN+3,         // random strain and map, 9 entries
+       MT_U=MT_EM+9,            // u^, 3 entries
+       MT_GD=MT_U+3,            // drift of usp_drift(), 3 entries
+       MT_C2=MT_GD+3,           // <C~^2>
+       MT_ESTR=MT_C2+1,         // energy of the random strain and map
+       MT_N};
 
   int nmix;                     // # of species in the collision mixture
   MixSpecies *msp;              // per mixture species, current cell
@@ -205,6 +241,9 @@ class CollideFP : public CollideVSS {
                                 //   -hmat(ab) hred_b - wmat(ab) u^_b
   double *fricmat,*fricwork;    // implicit friction matrix and copy
   double *fricrhs,*fricsol;     // its right-hand side and solution
+  double *ustep,*tstep;         // step matrices of u^ and T^
+  double *fricsol2,*stressrhs;  // 2nd solution, right-hand sides of the
+                                //   stresses
   double vmix[3];               // mixture velocity of the cell
   double tmix;                  // mixture T^_tr of the cell
 
@@ -215,20 +254,25 @@ class CollideFP : public CollideVSS {
   void mix_step(int, int);
   void mix_restore(int);
   void mix_update(int, int);
-  void mix_production();
+  void mix_production(int);
   void mix_coeffs_es(MixSpecies &);
   void mix_coeffs_usp(MixSpecies &);
   void mix_internal(MixSpecies &, double, double, double);
   double theta_trap(double **, double);
   void mix_stress_trap();
   void mix_heat_trap();
-  void mix_nonlinear_usp(MixSpecies &);
-  void nl_solve(MixSpecies &, double *, double, double, int);
-  int usp_trial(MixSpecies &, double, double, double *, double *,
-                double &, double &, double);
+  void nl_solve(MixSpecies &, double *, double, double);
+  int usp_trial(MixSpecies &, double, double *, double *, double, double,
+                double &);
+  int usp_map(MixSpecies &, double, double *, double *, double, double,
+              double &, double *);
+  void usp_drift(MixSpecies &, double, double, double *);
   void mix_nonlinear(MixSpecies &);
   void mix_advance(int, int, double *);
   void mix_correct(int, double *);
+  void mix_correct_usp();
+  void step_matrix(double **, double, double *, double *);
+  int solve_multi(int, int, double *, double *);
   int solve_linear(int, double *, double *, double *);
 
   // gas-phase reactions in FP cells, see collide_fp_react.cpp

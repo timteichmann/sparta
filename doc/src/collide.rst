@@ -335,15 +335,15 @@ relaxes at the rate of the Boltzmann collision operator.  The term
 also adds to the second moments of the velocities at second order in
 the timestep; in SPARTA, this part is subtracted from the diffusion
 tensor of the species, so that it changes neither its shear stress nor
-its temperature, and a term for which the diffusion tensor would no
-longer be positive definite is halved until it is.  This term is a
-correction that is valid only near equilibrium; a species of a cell
-uses the *esfpm* model for a timestep if it has fewer than 10
-particles in the cell, if the linear system for the coefficients of
-the term cannot be solved, if its diffusion tensor cannot take up the
-second-order part even of the term halved 5 times, or, for the
-first-order scheme, if the term would change its velocities by more
-than 0.2 of the thermal speed over the timestep.
+its temperature.  With *scheme first*, a term for which the diffusion
+tensor would no longer be positive definite is halved until it is, and
+a species of a cell uses the *esfpm* model for a timestep if it has
+fewer than 10 particles in the cell, if the linear system for the
+coefficients of the term cannot be solved, if its diffusion tensor
+cannot take up the second-order part even of the term halved 5 times,
+or if the term would change its velocities by more than 0.2 of the
+thermal speed over the timestep.  With *scheme usp*, the term has a
+simpler form, see below.
 
 With *scheme first*, the mixture model is integrated with the
 first-order scheme of `(Kim25a) <#Kim25a>`_, with the vibrational levels
@@ -364,10 +364,9 @@ is specific to SPARTA:
   the trapezoidal rule for their production terms in `(Kim25a)
   <#Kim25a>`_, which couple the species.  The thermal velocity of each
   species decays per timestep by the factor of `(Kim25b) <#Kim25b>`_
-  for its Prandtl number, so that its heat flux relaxes at the rate of
-  the trapezoidal rule, and its ellipsoidal statistical parameter and
-  diffusion tensor are chosen so that its shear stress after the
-  timestep is that of the trapezoidal rule.
+  for its Prandtl number, or for *esfpm+* for the relaxation rate of its
+  heat flux by itself, and its diffusion tensor is chosen so that its
+  shear stress after the timestep is that of the trapezoidal rule.
 * Its temperature after the timestep is that of the exchange with the
   other species and with the rotational and vibrational modes.
 * The momentum and temperature exchange between the species is
@@ -377,22 +376,28 @@ is specific to SPARTA:
   trapezoidal rule, as for a single species.
 * For *esfpm+*, the heat fluxes of all species after the timestep are
   those of the trapezoidal rule for their production terms in `(Kim25a)
-  <#Kim25a>`_, and the nonlinear drift of each species supplies the
-  difference to the heat flux that the velocity update gives without
-  it, with no change of the shear stress or temperature.  A drift that
-  would change the velocities by more than 0.2 of the thermal speed is
-  scaled down to that size, and a species with fewer than 10 particles
-  in the cell or a decay factor of magnitude below 0.1 has no
-  nonlinear drift.
+  <#Kim25a>`_, and a drift g (C\^2 - <C\^2>), with C the thermal velocity
+  of a particle and the vector g the same for all particles of the
+  species in the cell, supplies the difference to the heat flux that the
+  velocity update gives without it.  The change of the shear stress by the
+  drift, of second order, is subtracted from the diffusion tensor if that
+  stays positive definite.  The drift is limited to a size of 0.1 of the
+  thermal speed.  A species with fewer than 4 particles in the cell or
+  a decay factor of magnitude below 0.5 has none.
 * The vibrational levels are advanced by tau-leaping as for a single
   species.
-* If the diffusion tensor is not positive definite, or the temperature
-  of the species decreases by more than the velocity update can give,
-  the decay factor is lowered to the largest value for which neither
-  happens; this raises the ellipsoidal statistical parameter as in
-  `(Kim25b) <#Kim25b>`_.  For a decay factor of zero, the velocities
-  are sampled from the state after the timestep; if even that is not
-  possible, the diffusion is isotropic.
+* If the diffusion tensor is not positive definite, the decayed thermal
+  velocities take the part of the shear stress change that it cannot give,
+  by a linear map, and the drift above keeps the heat flux of the species
+  unchanged by the map.  The velocities likewise take the part of the
+  temperature change of the species that is larger than about half of
+  the energy of the diffusion, by a scaling.  This is frequent for few
+  particles of a heavy species in a light gas.  If the map is not
+  possible either, the decay factor is lowered to the largest value for
+  which the diffusion tensor is positive definite, as in `(Kim25b)
+  <#Kim25b>`_.  For a decay factor of zero, the velocities are sampled
+  from the state after the timestep; if even that is not possible, the
+  diffusion is isotropic.
 
 The viscosity and heat conductivity of the mixture then depend only
 weakly on the timestep.  As for a single species, the energy exchange
@@ -498,9 +503,10 @@ extensions specific to SPARTA, are described below):
   The quadratic terms vanish in the stress, as for hard spheres, and
   in all production terms for Maxwell molecules.
 * Before the correction of the cell, the translational energy of each
-  species with at least two particles in the cell is set, by scaling
-  its velocities relative to its mean velocity, to its mean over the
-  random increments of the update.  The random increments of one
+  species with at least two particles in the cell is set to its mean over
+  the random increments of the update, by scaling its velocities
+  relative to its mean velocity, or for *scheme usp* only the random
+  increments, see below.  The random increments of one
   species then do not change the temperature of the others.  This
   matters for species of very different masses, whose temperatures
   equilibrate slowly: with the correction of the cell alone, the
@@ -541,7 +547,7 @@ velocity of the cell carries a part of the stress and heat flux that
 does not relax.  The velocity distribution in equilibrium also has too
 few fast particles, since the anisotropic diffusion damps the stress that
 the particles of a cell have by chance.  With *scheme usp*, SPARTA
-corrects this for a single species:
+corrects this:
 
 * The random increments of the velocities are made orthogonal to the
   thermal velocities, over the particles of the cell, and only the
@@ -553,13 +559,13 @@ corrects this for a single species:
   addition, the same for all particles of the cell, which restores the
   fluctuations of the shear stress in equilibrium.
 * The exchange of energy between the translational, rotational and
-  vibrational modes has a random part, which restores the fluctuations of
-  the energies in equilibrium.
+  vibrational modes, and that of momentum and energy between species,
+  have a random part, which restores the fluctuations of the energies
+  and diffusion velocities in equilibrium.
 
 DSMC has no such errors.  The remaining ones are given below.  *Scheme
-first* and mixtures have none of these corrections, and viscosities that
-are too high by a fraction of about 2/N, e.g. 10% for 20 particles per
-cell and 2% for 100.
+first* is that of the papers, with viscosities that are too high by a
+fraction of about 2/N, e.g. 10% for 20 particles per cell and 2% for 100.
 
 The *interp* keyword sets how the cell values are interpolated to the
 particle positions.  For *no*, which is the default, each particle uses
@@ -583,11 +589,11 @@ least half the size of the coarser ones, or use its default, to avoid
 this.  For the mixture model,
 each particle uses the values of its own species in that cell, or
 those of its own cell if that cell has fewer particles of its species
-than 2 or than its own cell has, up to *nmin*; for *esfpm+* the
-nonlinear drift is centered on the means of the cell whose values are
-used.  This extension of `(Kim24b) <#Kim24b>`_ to mixtures is specific
-to SPARTA.  The momentum and energy of each cell are corrected with
-its own values, as for a single species.
+than 2 or than its own cell has, up to *nmin*; for *esfpm+* with
+*scheme first* the nonlinear drift is centered on the means of the cell
+whose values are used.  This extension of `(Kim24b) <#Kim24b>`_ to
+mixtures is specific to SPARTA.  The momentum and energy of each cell are
+corrected with its own values, as for a single species.
 
 For *poly*, the polynomial reconstruction of `(Kim24c) <#Kim24c>`_ is
 used: in each cell, the mean velocity, the relaxation temperature of
@@ -717,8 +723,13 @@ the Fokker-Planck model elsewhere.
 
 For a mixture of species with different masses, use *model esfpm+*.  For
 helium and argon at a Knudsen number of 0.05 and a timestep of 0.2 mean
-collision times, the energy flux is 12% too low with *esfpm* and 1% with
-*esfpm+*.  The shear stress is 4% too high with both.
+collision times, the energy flux is 11% too low with *esfpm* and 2% with
+*esfpm+*.  The shear stress is within 1% with both.  With *esfpm+* and few
+particles per cell, the shear stress stays within 1% at a Knudsen number
+of 0.1, but the energy flux is 4% too low with 20 particles of both
+species per cell and 12% with 10.  In a gas in equilibrium with 20
+particles per cell, the temperatures of the two species differ by 1%.
+Use at least about 20 particles per species and cell.
 
 In DSMC cells, internal energy relaxation follows the Landau-Teller
 rates of the same collision numbers, since the *fp* style sets
@@ -770,15 +781,12 @@ The timestep must resolve the chemistry, i.e. only a small fraction of
 the particles of a cell may react per timestep.  The products of a
 reaction are only as close to equilibrium after a timestep as the
 velocity update makes them.  With *scheme usp*, this takes many
-timesteps if the timestep is much longer than the mean collision time,
-and reactions of these products are then too frequent.  For dissociation
-of nitrogen at 8000 K, the number of reactions agrees with DSMC within
-about 4% for timesteps up to 33 mean collision times, and is 10% too
-high at 66 and 20% at 110.  With *scheme first*, chemistry needs
-timesteps below the mean collision time, see above.
-Fokker-Planck cells also need more particles than DSMC cells: in a shock
-tube of reacting air with 240 particles per cell, they give about 3%
-fewer oxygen atoms than DSMC, and less than 1% fewer with 730.
+timesteps if the timestep is much longer than the mean collision time.
+For dissociation of nitrogen at 8000 K, the number of reactions agrees
+with DSMC within about 5% for timesteps up to 100 mean collision times.
+With *scheme first*, chemistry needs timesteps below the mean collision
+time, see above.  In a shock tube of dissociating air, the number of
+oxygen atoms agrees with DSMC within 4% for 24 to 240 particles per cell.
 
 
 ----------

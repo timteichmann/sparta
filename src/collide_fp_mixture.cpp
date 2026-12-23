@@ -62,12 +62,30 @@ enum{FIRST,USP};                       // same as collide_fp.cpp
 #define BIG 1.0e300
 #define PDFRAC (1.0-1.0e-8)  // beta at most this fraction of its bound
 #define NBISECT 40   // bisections for beta at its bound
-#define NLMIN 10     // fewest particles of a species for ESFPM+ drift
+#define NLMIN 10     // fewest particles of a species for ESFPM+ drift of
+                     //   scheme first
+#define F3MIN 0.2    // least f3, for 2 or 3 particles
+#define STRAINMAX 0.25   // same as collide_fp.cpp
+#define ATOL 1.0e-3      // same as collide_fp.cpp
+#define FSMAX 2.0        // largest heating by a scaling of the velocities
+#define GDMIN 4          // usp_drift(): fewest particles of the species
+#define GDMAX 0.1        //   largest drift per thermal velocity
+#define MAPMIN 0.25      // usp_map(): smallest alpha^2 and energy ratio
+#define MAPNOISE 0.9     //   anisotropy of the noise relative to its bound
+#define MAPMAX 2.0       //   largest stretch of the velocities
 #define NLMAX 0.2    // largest relative velocity change by the drift
 
 // symmetric 3x3 storage: xx,yy,zz,xy,xz,yz
 
 static const int SYM[3][3] = {{0,3,4},{3,1,5},{4,5,2}};
+
+// squared distance of A and B
+
+static inline double ssq(double *a, double *b)
+{
+  double x = a[0]-b[0], y = a[1]-b[1], z = a[2]-b[2];
+  return x*x + y*y + z*z;
+}
 
 /* ----------------------------------------------------------------------
    particles of cell Icell sorted by mixture species into fplist,
@@ -213,6 +231,27 @@ void CollideFP::mix_moments(int icell, int np, double *crit)
     }
   }
 
+  // finite number of particles, for scheme usp, SPARTA's own, see
+  //   mix_production()
+  // hn = 1/N of the species, qm = m / (sum_b N_b m_b), the share of one of
+  //   its particles in the mass of the cell
+  // for N particles that are independent samples of the gas, the second
+  //   moments about vmix are 1 - qm of those of the gas, the third ones
+  //   f3 = (1-qm)^3 - (N-1) qm^3, bounded since it is 0 for 2 particles
+
+  double mcell = 0.0;
+  for (int a = 0; a < nmix; a++) mcell += msp[a].np*msp[a].mass;
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    s.hn = s.qm = 0.0;
+    s.f3 = 1.0;
+    if (scheme != USP || s.np == 0) continue;
+    s.hn = 1.0/s.np;
+    s.qm = s.mass/mcell;
+    double p = 1.0 - s.qm;
+    s.f3 = MAX(p*p*p - (s.np-1)*s.qm*s.qm*s.qm,F3MIN);
+  }
+
   // mixture translational temperature, Kim and Jun (2025a) Eq. (21)
 
   double ntot = 0.0;
@@ -239,8 +278,10 @@ void CollideFP::mix_moments(int icell, int np, double *crit)
       if (msp[b].np == 0) continue;
       Params &pp = params[s.isp][msp[b].isp];
       double mr = s.mass*msp[b].mass/(s.mass+msp[b].mass);
-      sum += 2.0*pp.diam*pp.diam*msp[b].ndens *
+      double nu = 2.0*pp.diam*pp.diam*msp[b].ndens *
         sqrt(2.0*MY_PI*boltz*pp.tref/mr) * pow(tsafe/pp.tref,1.0-pp.omega);
+      sum += nu;
+      if (a == b) s.rateself = nu;
     }
     s.tauc = (sum > 0.0) ? 1.0/sum : 0.0;
     if (s.np == 0) continue;
@@ -285,7 +326,7 @@ void CollideFP::mix_update(int icell, int np)
 
 void CollideFP::mix_coeffs(int icell)
 {
-  mix_production();
+  mix_production(icell);
   if (scheme == USP) {
     mix_stress_trap();
     if (model == ESFPMPLUS) mix_heat_trap();
@@ -302,7 +343,6 @@ void CollideFP::mix_coeffs(int icell)
     case ESFPMPLUS:
       if (scheme == USP) {
         mix_coeffs_usp(s);
-        if (s.np >= NLMIN) mix_nonlinear_usp(s);
       } else {
         mix_coeffs_es(s);
         if (s.np >= NLMIN) mix_nonlinear(s);
@@ -330,7 +370,8 @@ void CollideFP::mix_pack(int icell)
     MixSpecies &s = msp[a];
     double *b = &c[MH_N + MS_N*a];
     for (int k = 0; k < MS_N; k++) b[k] = 0.0;
-    c[mghost + 2*a] = c[mghost + 2*a + 1] = 0.0;
+    double *t = &c[mghost + MT_N*a];
+    for (int k = 0; k < MT_N; k++) t[k] = 0.0;
     if (s.np == 0) continue;
     b[MS_NP] = s.np;
     for (int i = 0; i < 3; i++) {
@@ -367,8 +408,18 @@ void CollideFP::mix_pack(int icell)
       for (int k = 0; k < 6; k++) b[MS_CHI+k] = s.chi[k];
       for (int i = 0; i < 3; i++) b[MS_GAM+i] = s.gam[i];
     }
-    c[mghost + 2*a] = s.erotexp;
-    c[mghost + 2*a + 1] = s.levexp;
+    t[MT_EROT] = s.erotexp;
+    t[MT_LEV] = s.levexp;
+    if (scheme == USP) {
+      t[MT_LEVRAN] = s.levran;
+      t[MT_ERAN] = s.eran;
+      for (int i = 0; i < 3; i++) t[MT_URAN+i] = s.uran[i];
+      for (int k = 0; k < 9; k++) t[MT_EM+k] = s.em[k];
+      for (int i = 0; i < 3; i++) t[MT_U+i] = s.r1[i];
+      for (int i = 0; i < 3; i++) t[MT_GD+i] = s.gd[i];
+      t[MT_C2] = 3.0*s.rgas*s.ttr;
+      t[MT_ESTR] = s.estr;
+    }
   }
 }
 
@@ -381,8 +432,13 @@ void CollideFP::mix_restore(int icell)
 {
   double *c = mcoef[icell];
   for (int a = 0; a < nmix; a++) {
-    msp[a].erotexp = c[mghost + 2*a];
-    msp[a].levexp = c[mghost + 2*a + 1];
+    double *t = &c[mghost + MT_N*a];
+    msp[a].erotexp = t[MT_EROT];
+    msp[a].levexp = t[MT_LEV];
+    if (scheme != USP) continue;
+    msp[a].levran = t[MT_LEVRAN];
+    msp[a].eran = t[MT_ERAN];
+    for (int i = 0; i < 3; i++) msp[a].uran[i] = t[MT_URAN+i];
   }
 }
 
@@ -409,7 +465,7 @@ void CollideFP::mix_step(int icell, int np)
      smat, hmat, wmat, tdmat
 ------------------------------------------------------------------------- */
 
-void CollideFP::mix_production()
+void CollideFP::mix_production(int icell)
 {
   Particle::Species *species = particle->species;
   double boltz = update->boltz;
@@ -452,12 +508,37 @@ void CollideFP::mix_production()
       double mu = muref*pow(teff/pp.tref,pp.omega);
       double p = sb.ndens*boltz*MAX(mt*sa.that + sb.that,SMALL)/2.0;
       nupair[a][b] = p/mu;
+
+      // N_a (N_a-1)/2 pairs of the same species collide, as in DSMC, so
+      //   that their collision frequency is that of N_a - 1 particles
+
+      if (a == b) nupair[a][b] *= 1.0 - sa.hn;
     }
   }
 
   // Boltzmann production terms and model coefficients per species
 
-  double tsafe = MAX(tmix,SMALL);
+  // scheme usp: temperatures of the gas from those of the cell, T^_a/(1-qm)
+  //   and T_mix N/(N-1), so that the exchange vanishes in the mean in
+  //   equilibrium, as in cell_props() for one species
+
+  int ncell = 0;
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    ncell += s.np;
+    s.tgas = (s.qm < 1.0) ? s.that/(1.0-s.qm) : s.that;
+
+    // mean of the reduced heat flux of the cell relative to that of the gas:
+    //   f3 is the part of <C C^2> about vmix, the rest that of the product
+    //   of theta and the diffusion velocity, which are correlated
+    // it is (1-h) (1-2h) for one species; bounded since that is 0 for 2
+    //   particles
+
+    double h = s.hn;
+    s.fhred = 1.0/MAX(s.f3 - 5.0/3.0*h*(1.0-h)*(1.0-s.np*s.qm),0.4);
+  }
+  double tgasmix = (scheme == USP) ? tmix*ncell/(ncell-1.0) : tmix;
+  double tsafe = MAX(tgasmix,SMALL);
 
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
@@ -468,8 +549,9 @@ void CollideFP::mix_production()
     // xi_vib for the Prandtl number of Kim and Jun (2025a) Eq. (120) at T^_tr,
     //   as in the single-species model
 
-    s.taurot = s.xirot ? s.tauc/species[s.isp].rotrel : 0.0;
-    s.tauvib = s.vibflag ? s.tauc/species[s.isp].vibrel[0] : 0.0;
+    double rate = 1.0/s.tauc - s.hn*s.rateself;
+    s.taurot = s.xirot ? 1.0/(rate*species[s.isp].rotrel) : 0.0;
+    s.tauvib = s.vibflag ? 1.0/(rate*species[s.isp].vibrel[0]) : 0.0;
 
     double xivib = 0.0;
     if (s.vibflag) {
@@ -523,7 +605,16 @@ void CollideFP::mix_production()
     MixSpecies &s = msp[a];
     s.wr = s.wv = s.crot = s.cvib = s.trot = s.tvib = 0.0;
     if (s.np == 0) continue;
-    ctr += 1.5*boltz*s.ndens;
+    ctr += 1.5*boltz*s.ndens*(1.0-s.qm);
+
+    // T_mix varies between cells and the exchange rate as T_mix^(1-omega):
+    //   its mean is zero in equilibrium for the driving temperature te, see
+    //   cell_props()
+
+    double te = tsafe;
+    if (scheme == USP)
+      te /= 1.0 + 2.0*(1.0-params[s.isp][s.isp].omega)/(3.0*(ncell-1.0));
+    s.tdrive = te;
     if (s.xirot) {
       s.crot = 0.5*s.xirot*boltz;
       s.trot = s.erot/s.crot;
@@ -531,28 +622,29 @@ void CollideFP::mix_production()
     }
     if (s.vibflag) {
       s.wv = MIN(dt/(dt + 2.0*s.tauvib),0.5);
-      double lev_eq = evib_level(tsafe,s.thetav);
+      double lev_eq = evib_level(te,s.thetav);
       double lt = s.lev - s.wv/(1.0-s.wv)*(lev_eq - s.lev);
       lt = MAX(lt,0.0);
       double tvt = tvib_from_level(lt,s.thetav);
-      if (fabs(tsafe - tvt) > SMALL*tsafe)
-        s.cvib = boltz*s.thetav*(lev_eq - lt)/(tsafe - tvt);
-      else s.cvib = cv_vib(tsafe,s.thetav);
-      if (s.cvib < 0.0) s.cvib = cv_vib(tsafe,s.thetav);
+      if (fabs(te - tvt) > SMALL*te)
+        s.cvib = boltz*s.thetav*(lev_eq - lt)/(te - tvt);
+      else s.cvib = cv_vib(te,s.thetav);
+      if (s.cvib < 0.0) s.cvib = cv_vib(te,s.thetav);
       s.tvib = tvib_from_level(s.lev,s.thetav);
+      if (scheme == USP) s.tvib += vib_shift(te,s.thetav,3.0*(ncell-1));
     }
-    ssum += 2.0*s.ndens*(s.wr*s.crot*(tsafe - s.trot) +
-                         s.wv*s.cvib*(tsafe - s.tvib));
+    ssum += 2.0*s.ndens*(s.wr*s.crot*(te - s.trot) +
+                         s.wv*s.cvib*(te - s.tvib));
     wsum += s.ndens*(s.wr*s.crot + s.wv*s.cvib);
   }
   double sint = ssum/(1.0 + wsum/ctr);
 
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
-    s.derot = s.wr*s.crot*(2.0*(tsafe - s.trot) - sint/ctr);
+    s.derot = s.wr*s.crot*(2.0*(s.tdrive - s.trot) - sint/ctr);
     s.dlev = 0.0;
     if (s.vibflag)
-      s.dlev = s.wv*s.cvib*(2.0*(tsafe - s.tvib) - sint/ctr) /
+      s.dlev = s.wv*s.cvib*(2.0*(s.tdrive - s.tvib) - sint/ctr) /
         (boltz*s.thetav);
   }
 
@@ -572,6 +664,50 @@ void CollideFP::mix_production()
   //   it agrees with Eq. (43) to first order in dt
 
   double qfrac = (ntot > 0.0) ? -sint/ntot : 0.0;
+
+  // random part of the exchange of each mode, scheme usp
+  // the fluctuations of the energies in equilibrium, of the order of
+  //   k T^2 c / N, are kept if each exchange has a random part: the
+  //   trapezoidal rule keeps them for any dt if a random energy of
+  //   variance 2 k T^2 (c N / tau_m) dt is added to that of the mean rate
+  //   c N / tau_m (T - T_m), cf. exchange_noise() for one species
+  // w/(1-w) = dt/(2 tau_m); per particle of the species; SPARTA's own
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    s.eran = s.rotran = s.levran = 0.0;
+    for (int i = 0; i < 3; i++) s.uran[i] = 0.0;
+  }
+  if (scheme == USP) {
+    double srand = 0.0;
+    for (int a = 0; a < nmix; a++) {
+      MixSpecies &s = msp[a];
+      if (s.np == 0) continue;
+      if (s.wr > 0.0) {
+        s.rotran = 2.0*tsafe*sqrt(boltz*s.crot*s.hn*s.wr*(1.0-s.wr)) *
+          rng->gaussian();
+        srand += s.np*s.rotran;
+      }
+      if (s.wv > 0.0 && s.cvib > 0.0) {
+        s.levran = 2.0*tsafe*sqrt(boltz*s.cvib*s.hn*s.wv*(1.0-s.wv)) *
+          rng->gaussian();
+        srand += s.np*s.levran;
+      }
+    }
+    srand /= 1.0 + wsum/ctr;
+    double fn = update->fnum*grid->cinfo[icell].weight /
+      grid->cinfo[icell].volume;
+    for (int a = 0; a < nmix; a++) {
+      MixSpecies &s = msp[a];
+      if (s.np == 0) continue;
+      if (s.wr > 0.0) s.rotran -= s.wr*s.crot*srand*fn/ctr;
+      if (s.wv > 0.0 && s.cvib > 0.0) {
+        s.levran -= s.wv*s.cvib*srand*fn/ctr;
+        s.levran /= boltz*s.thetav;
+      }
+      s.eran = -srand*s.np/ncell;
+    }
+  }
 
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
@@ -600,7 +736,7 @@ void CollideFP::mix_production()
       if (nu == 0.0) continue;
       Params &pp = params[s.isp][t.isp];
       double om = pp.omega;
-      double g = tgamma(3.5-om)/tgamma(4.5-om);
+      double g = 1.0/(3.5-om);         // Gamma(7/2-om) / Gamma(9/2-om)
       double muf = t.mass/(s.mass+t.mass);
       double mufba = s.mass/(s.mass+t.mass);
       double h1 = 3.0*g;
@@ -668,7 +804,7 @@ void CollideFP::mix_production()
       if (thab > 0.0)
         for (int i = 0; i < 3; i++)
           kheat[i] -= nu*kap*h2/(24.0*muf*thab) *
-            (s.hred[i]/s.rho - t.hred[i]/t.rho);
+            (s.fhred*s.hred[i]/s.rho - t.fhred*t.hred[i]/t.rho);
 
       texch[a][b] = 2.5*nu*kap*h1*t.rgas/(3.0*s.rgas);
       tdmat[a][b] = 5.0/6.0*nu*kap*h1*mr1/(3.0*s.rgas);
@@ -767,6 +903,42 @@ void CollideFP::mix_production()
     }
   }
 
+  // random part uran of the diffusion velocities after the step, scheme
+  //   usp: the random momentum of variance 2 k T N_a m_a fric(ab) dt that
+  //   the pairs of species exchange, the same with opposite sign for both,
+  //   keeps the fluctuations of the diffusion velocities in equilibrium
+  //   for the trapezoidal rule, as that of the internal modes above
+  // for theta > 1/2, the variance (2 theta - 1) dt^2 F S F^T is missing, F the
+  //   matrix of the friction and S the covariance kT/(N_a m_a) delta_ab:
+  //   F applied to one random velocity per species
+
+  if (scheme == USP) {
+    for (int i = 0; i < 3; i++) {
+      for (int a = 0; a < nmix; a++) fricrhs[a] = 0.0;
+      for (int a = 0; a < nmix; a++)
+        for (int b = a+1; b < nmix; b++) {
+          if (fric[a][b] <= 0.0) continue;
+          double p = rng->gaussian() *
+            sqrt(2.0*boltz*tsafe*msp[a].np*msp[a].mass*fric[a][b]*dt);
+          fricrhs[a] += p/(msp[a].np*msp[a].mass);
+          fricrhs[b] -= p/(msp[b].np*msp[b].mass);
+        }
+      if (dtf > 0.5*dt) {
+        for (int a = 0; a < nmix; a++)
+          fricsol[a] = msp[a].np ? rng->gaussian() *
+            sqrt((2.0*dtf-dt)*dt*boltz*tsafe/(msp[a].np*msp[a].mass)) : 0.0;
+        for (int a = 0; a < nmix; a++)
+          for (int b = 0; b < nmix; b++)
+            fricrhs[a] -= fric[a][b]*(fricsol[a]-fricsol[b]);
+      }
+      for (int k = 0; k < nmix*nmix; k++) fricwork[k] = fricmat[k];
+      if (solve_linear(nmix,fricwork,fricrhs,fricsol))
+        for (int a = 0; a < nmix; a++) msp[a].uran[i] = fricsol[a];
+    }
+
+    step_matrix(fric,dt-dtf,fricmat,ustep);
+  }
+
   // diffusion part of Kim and Jun (2025a) Eq. (48),
   //   tdiff_a = sum_b tdmat(ab) u^_a.u^_b, with u^_a.u^_b over the step
   //   taken as (u^_a.u^_b(n+1) + u^_a(n+1).u^_b)/2: it agrees with the
@@ -787,6 +959,15 @@ void CollideFP::mix_production()
       double uu = 0.0;
       for (int i = 0; i < 3; i++)
         uu += 0.5*(s.r1[i]*t.unew[i] + s.unew[i]*t.r1[i]);
+
+      // less its mean by the fluctuations of the diffusion velocities in
+      //   equilibrium, <u^_a.u^_c> =
+      //   3 k T [delta_ac/(N_a m_a) - 1/(sum_b N_b m_b)] before the step
+
+      if (scheme == USP)
+        uu -= 1.5*boltz*tsafe*(ustep[b*nmix+a]*s.hn/s.mass +
+                               ustep[a*nmix+b]*t.hn/t.mass -
+                               2.0*s.qm/s.mass);
       s.tdiff += tdmat[a][b]*uu;
     }
   }
@@ -829,18 +1010,53 @@ void CollideFP::mix_production()
       } else v = -dtx*texch[a][b];
       fricwork[a*nmix+b] = v;
     }
-    fricrhs[a] = msp[a].that + dt*msp[a].tdiff;
+    fricrhs[a] = msp[a].tgas + dt*msp[a].tdiff;
     if (scheme == USP)
       for (int b = 0; b < nmix; b++)
-        fricrhs[a] -= (dt-dtx)*texch[a][b]*(msp[a].that - msp[b].that);
+        fricrhs[a] -= (dt-dtx)*texch[a][b]*(msp[a].tgas - msp[b].tgas);
   }
+  for (int k = 0; k < nmix*nmix; k++) fricmat[k] = fricwork[k];
   if (!solve_linear(nmix,fricwork,fricrhs,fricsol))
-    for (int a = 0; a < nmix; a++) fricsol[a] = msp[a].that;
+    for (int a = 0; a < nmix; a++) fricsol[a] = msp[a].tgas;
+
+  // random energy exchanged by the pairs of species, as the momentum above,
+  //   of variance 2 k T^2 (3/2 k N_a texch(ab)) dt, and that for theta > 1/2
+  //   from S = 2 T^2/(3 N_a) delta_ab
+
+  if (scheme == USP) {
+    step_matrix(texch,dt-thx*dt,fricmat,tstep);
+    double *trand = &fricrhs[0];
+    for (int a = 0; a < nmix; a++) {
+      msp[a].dthat = fricsol[a] - msp[a].tgas;
+      trand[a] = 0.0;
+    }
+    for (int a = 0; a < nmix; a++)
+      for (int b = a+1; b < nmix; b++) {
+        if (texch[a][b] <= 0.0) continue;
+        double e = rng->gaussian()*boltz*tsafe *
+          sqrt(3.0*msp[a].np*texch[a][b]*dt);
+        trand[a] += e/(1.5*boltz*msp[a].np);
+        trand[b] -= e/(1.5*boltz*msp[b].np);
+      }
+    if (thx > 0.5) {
+      for (int a = 0; a < nmix; a++)
+        fricsol2[a] = msp[a].np ? rng->gaussian()*tsafe*dt *
+          sqrt((2.0*thx-1.0)*2.0/(3.0*msp[a].np)) : 0.0;
+      for (int a = 0; a < nmix; a++)
+        for (int b = 0; b < nmix; b++)
+          trand[a] -= texch[a][b]*(fricsol2[a]-fricsol2[b]);
+    }
+    double *tsol = fricsol2;
+    if (solve_linear(nmix,fricmat,trand,tsol))
+      for (int a = 0; a < nmix; a++)
+        msp[a].eran += 1.5*boltz*msp[a].np*tsol[a];
+  }
+
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
     if (s.np == 0) continue;
-    s.ptrmix = 3.0*s.rho*s.rgas*(fricsol[a] - s.that)/s.dte;
-    s.dthat = fricsol[a] - s.that;
+    s.ptrmix = 3.0*s.rho*s.rgas*(fricsol[a] - s.tgas)/s.dte;
+    s.dthat = fricsol[a] - s.tgas;
     s.qstep = qfrac*s.ndens;
     s.qint = s.qstep/s.dte;
     s.ptr = s.ptrmix + 2.0*s.qint;
@@ -848,6 +1064,30 @@ void CollideFP::mix_production()
       for (int j = i; j < 3; j++)
         s.duu[SYM[i][j]] = (s.unew[i]*s.unew[j] - s.r1[i]*s.r1[j])/s.dte;
   }
+}
+
+/* ----------------------------------------------------------------------
+   matrix X that takes the values x_a of the species to those after the step
+     of the exchange dx_a/dt = -sum_b R(ab) (x_a - x_b): A X = 1 - DTO R',
+     with the matrix A of its implicit part and the time DTO of its explicit
+     part
+   A is kept; X = 1 if A is singular
+------------------------------------------------------------------------- */
+
+void CollideFP::step_matrix(double **rate, double dto, double *a, double *x)
+{
+  for (int i = 0; i < nmix; i++) {
+    double row = 0.0;
+    for (int j = 0; j < nmix; j++) {
+      fricwork[i*nmix+j] = a[i*nmix+j];
+      if (j == i) continue;
+      x[i*nmix+j] = dto*rate[i][j];
+      row += rate[i][j];
+    }
+    x[i*nmix+i] = 1.0 - dto*row;
+  }
+  if (!solve_multi(nmix,nmix,fricwork,x))
+    for (int k = 0; k < nmix*nmix; k++) x[k] = (k % (nmix+1)) ? 0.0 : 1.0;
 }
 
 /* ----------------------------------------------------------------------
@@ -1005,6 +1245,8 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
      the stresses sigma^ about vmix of all species:
        d sigma^_a/dt = -sum_b smat(ab) sigma^_b
        (1 + dt/2 smat) sigma^' = (1 - dt/2 smat) sigma^
+   also sets rrvar, dmv and muv, the parts of the old stresses and third
+     moments in the new state, for the finite number of particles
    SPARTA's own extension of Kim and Jun (2025b) Sec. 3.1, see
      mix_coeffs_usp()
 ------------------------------------------------------------------------- */
@@ -1018,20 +1260,71 @@ void CollideFP::mix_stress_trap()
       if (msp[a].np && msp[b].np) v += hdt*smat[a][b];
       fricmat[a*nmix+b] = v;
     }
-  for (int k = 0; k < 6; k++) {
-    for (int a = 0; a < nmix; a++) {
-      double r = 0.0;
-      if (msp[a].np) {
-        r = msp[a].sig[k];
-        for (int b = 0; b < nmix; b++)
-          if (msp[b].np) r -= hdt*smat[a][b]*msp[b].sig[k];
+
+  // right-hand sides: 6 stress components, then the matrix of the old
+  //   stresses, whose solutions are the columns of the matrix that takes
+  //   sigma^ to sigma^'
+  // sigma^/(1-qm) is the stress of the gas
+
+  int nrhs = 6 + nmix;
+  for (int a = 0; a < nmix; a++) {
+    double *r = &stressrhs[a*nrhs];
+    for (int k = 0; k < nrhs; k++) r[k] = 0.0;
+    if (msp[a].np) {
+      for (int b = 0; b < nmix; b++) {
+        if (msp[b].np == 0) continue;
+        double v = ((a == b) ? 1.0 : 0.0) - hdt*smat[a][b];
+        double f = (msp[b].qm < 1.0) ? v/(1.0-msp[b].qm) : v;
+        for (int k = 0; k < 6; k++) r[k] += f*msp[b].sig[k];
+        r[6+b] = v;
       }
-      fricrhs[a] = r;
     }
-    for (int m = 0; m < nmix*nmix; m++) fricwork[m] = fricmat[m];
-    if (!solve_linear(nmix,fricwork,fricrhs,fricsol))
-      for (int a = 0; a < nmix; a++) fricsol[a] = msp[a].sig[k];
-    for (int a = 0; a < nmix; a++) msp[a].sigtrap[k] = fricsol[a];
+  }
+  int ok = solve_multi(nmix,nrhs,fricmat,stressrhs);
+
+  // stress about vmix after the step: its change is that of the gas
+  // rrvar = variance of sigma_ij/rho, i != j, that the old stresses of all
+  //   species leave, relative to that in equilibrium, 3 (RT)^2/(3N-1)
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    double *r = &stressrhs[a*nrhs];
+    for (int k = 0; k < 6; k++) {
+      s.sigtrap[k] = s.sig[k];
+      if (ok && s.qm < 1.0) s.sigtrap[k] += r[k] - s.sig[k]/(1.0-s.qm);
+    }
+    s.rrvar = 0.0;
+    if (s.np == 0) continue;
+    for (int b = 0; b < nmix; b++) {
+      if (msp[b].np == 0) continue;
+      double f = ok ? r[6+b]*msp[b].rho*msp[b].rgas/(s.rho*s.rgas) :
+        ((a == b) ? 1.0 : 0.0);
+      s.rrvar += f*f*(3.0*s.np-1.0)/(3.0*msp[b].np-1.0);
+    }
+
+    // the mean velocities of N particles correlate with their energy and
+    //   stress by 1/N of the third moment, of which vmix and u^_a carry a
+    //   part each, relative to the third moment of the gas
+    //     5/3 <x_i C^2/3> + 4/3 <x_j sig_ij>, x = vmix or u^_a
+    // dmv = change over the step of the part of vmix, muv = that of u^_a
+    //   after the step, relative to the one before
+    // the mean velocity of species b correlates only with its own energy
+    //   and stress, so that <u^_a T_c> before the step is
+    //   (delta_ac - Y_c) K_c with the mass fraction Y_c and K_c the third
+    //   moment over N_c, taken as that of a common temperature gradient
+
+    double sumv = 0.0, sumu = 0.0;
+    for (int b = 0; b < nmix; b++) {
+      MixSpecies &t = msp[b];
+      if (t.np == 0) continue;
+      double k = pow(t.rgas/s.rgas,1.5)*s.np/t.np;
+      double f = ok ? r[6+b]*t.rho/s.rho : ((a == b) ? 1.0 : 0.0);
+      double st = 5.0*tstep[a*nmix+b]*s.rgas/t.rgas + 4.0*f;
+      sumv += st*k*t.np*t.qm;
+      sumu += st*k*(ustep[a*nmix+b] - t.np*t.qm);
+    }
+    s.dmv = sumv/(3.0*s.np) - 3.0*s.qm;
+    s.muv = (s.qm*s.np < 1.0-SMALL) ? sumu/(9.0*(1.0-s.np*s.qm)) : 0.0;
   }
 }
 
@@ -1044,12 +1337,13 @@ void CollideFP::mix_stress_trap()
      with hmat and wmat held over the step and u^, theta at the old and
      the new time, u^' = unew, theta' from the exchange and the
      internal energy release of mix_production()
-   for a single species at rest this is M' = alpha^3 M, the decay of the
-     velocity update of mix_coeffs_usp()
+   for a single species at rest and N >> 1 this is M' = alpha^3 M, the decay
+     of the velocity update of mix_coeffs_usp()
    sets mtrapok = 0 for all species if the system is singular, which
      drops their nonlinear drift for the step
-   SPARTA's own extension of Kim and Jun (2025b) Sec. 3.1, see
-     mix_nonlinear_usp()
+   usp_drift() gives the species this moment
+   sets raq = factor of M_a by the old M_a alone
+   SPARTA's own extension of Kim and Jun (2025b) Sec. 3.1
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_heat_trap()
@@ -1066,16 +1360,29 @@ void CollideFP::mix_heat_trap()
       fricmat[a*nmix+b] = v;
     }
 
+  // raq = factor of the third moment of the species by its own old one, for
+  //   the decay factor alpha of mix_coeffs_usp()
+
+  double *x = &stressrhs[0];
+  for (int k = 0; k < nmix*nmix; k++) {
+    fricwork[k] = fricmat[k];
+    x[k] = ((k % (nmix+1)) ? 0.0 : 2.0) - fricmat[k];
+  }
+  int ok = solve_multi(nmix,nmix,fricwork,x);
+  for (int a = 0; a < nmix; a++)
+    msp[a].raq = ok ? x[a*nmix+a] : 1.0;
+
   for (int i = 0; i < 3; i++) {
     for (int a = 0; a < nmix; a++) {
       MixSpecies &s = msp[a];
       double r = 0.0;
       if (s.np) {
-        r = s.rho*(s.r3[i][0][0] + s.r3[i][1][1] + s.r3[i][2][2]);
+        r = s.rho*(s.r3[i][0][0] + s.r3[i][1][1] + s.r3[i][2][2])/s.f3;
         for (int b = 0; b < nmix; b++) {
           MixSpecies &t = msp[b];
           if (t.np == 0) continue;
-          double mb = t.rho*(t.r3[i][0][0] + t.r3[i][1][1] + t.r3[i][2][2]);
+          double mb = t.rho*(t.r3[i][0][0] + t.r3[i][1][1] + t.r3[i][2][2]) /
+            t.f3;
           double thnew = MAX(t.theta + t.rgas*t.dthat +
                              2.0*t.qstep/(3.0*t.rho),0.0);
           double g = hmat[a][b]*2.5*t.rho*(t.theta*t.r1[i] +
@@ -1091,206 +1398,485 @@ void CollideFP::mix_heat_trap()
       for (int a = 0; a < nmix; a++) msp[a].mtrapok = 0;
       return;
     }
-    for (int a = 0; a < nmix; a++) msp[a].mtrap[i] = fricsol[a];
-  }
-}
 
-/* ----------------------------------------------------------------------
-   nonlinear drift coefficients chi, gam of species S for scheme usp
-     with ESFPM+, after mix_coeffs_usp() and mix_heat_trap()
-   SPARTA's own extension of the ESFPM+ model of Kim and Jun (2025a)
-     Eqs. (98)-(102) to the USP scheme of Kim and Jun (2025b):
-   the update C^' = unew + alpha C~ + fn N + b chol G of mix_advance(),
-     C~ = C^ - u^, changes to first order in fn
-       rho <C^_i C^_j>  by  fn alpha P_N(C^_i C^_j)
-       rho <C^_i C^2>   by  fn alpha^2 P_N(C^_i C^2)
-     with P_N of Kim and Jun (2025a) Eqs. (101)-(102), since <N> = 0 and
-     the terms of unew - alpha u^ vanish once P_N(C^_i C^_j) = 0
-   the stresses and the temperature already take the values of the
-     trapezoidal rule without N, so P_N(C^_i C^_j) = 0, and N supplies
-     the difference between mtrap and the third moment M0 that the
-     update gives without N:
-       P_N(C^_i C^2) = (mtrap - M0)/(fn alpha^2),  fn = dt
-     M0/rho = <Y_i Y^2> + b2 (unew_i lam_jj + 2 lam_ij unew_j),
-     Y = alpha C^ + w, w = unew - alpha u^
-   like the rhs P_Boltz - P_ESFPM of mix_nonlinear(), the target has no
-     term of the internal energy release in rho <C^_i C^2>, which is
-     of order Q u^
-   for alpha^2 < 0.01 the drift would have to be large and the species
-     keeps the ESFPM update
-   a drift that changes velocities by more than NLMAX of the thermal
-     speed over the step is scaled down to that size, which gives part
-     of the heat flux change rather than none
-------------------------------------------------------------------------- */
+    // the third moment about vmix changes by that of the gas, less the
+    //   change of 2 <vmix_j C_i C_j>, of the order of qm
 
-void CollideFP::mix_nonlinear_usp(MixSpecies &s)
-{
-  double dt = update->dt;
-  double a = s.alpha;
-  double a2 = a*a;
-  if (a2 < 0.01 || !s.mtrapok) return;
-
-  double *u = s.r1;
-  double w[3];
-  for (int i = 0; i < 3; i++) w[i] = s.unew[i] - a*u[i];
-  double w2 = w[0]*w[0] + w[1]*w[1] + w[2]*w[2];
-  double wu = w[0]*u[0] + w[1]*u[1] + w[2]*u[2];
-  double lkk = s.lam[0] + s.lam[1] + s.lam[2];
-
-  double rhs[9];
-  for (int k = 0; k < 6; k++) rhs[k] = 0.0;
-  for (int i = 0; i < 3; i++) {
-    double r3c = s.r3[i][0][0] + s.r3[i][1][1] + s.r3[i][2][2];
-    double wr2 = 0.0, lu = 0.0;
-    for (int j = 0; j < 3; j++) {
-      wr2 += w[j]*s.r2[SYM[i][j]];
-      lu += s.lam[SYM[i][j]]*s.unew[j];
+    for (int a = 0; a < nmix; a++) {
+      MixSpecies &s = msp[a];
+      if (s.np == 0) continue;
+      double m = s.rho*(s.r3[i][0][0] + s.r3[i][1][1] + s.r3[i][2][2]);
+      s.mtrap[i] = fricsol[a] + m*(1.0 - 1.0/s.f3 -
+                                   (1.0-s.qm)*s.dmv/s.f3);
     }
-    double m0 = a*a2*r3c + 2.0*a2*wr2 + a*w2*u[i] + a2*w[i]*s.c2avg +
-      2.0*a*w[i]*wu + w[i]*w2 + s.b2*(s.unew[i]*lkk + 2.0*lu);
-    rhs[6+i] = (s.mtrap[i] - s.rho*m0)/(dt*a2);
   }
-
-  nl_solve(s,rhs,dt,s.b2,1);
 }
 
 /* ----------------------------------------------------------------------
    ESFPM coefficients of species S for scheme usp, from the production
      terms and the exchange of mix_production() and sigtrap of
      mix_stress_trap()
-   sets ttil, beta, alpha, b2, tau, taui, lam, chol, and through
+   sets alpha, b2, tau, taui, lam, chol, em, gd, estr, pth, and through
      mix_internal() ktrot, erotexp, qvib, levexp, arot, brot, b2vib,
      tauvupd, and nlflag = 0
    this extension of the USP scheme of Kim and Jun (2025b) Sec. 3.1 to the
      ESFPM mixture model of Kim and Jun (2025a) is SPARTA's own:
-   - the thermal velocity decays per step by alpha, Kim and Jun (2025b)
-     Eq. (15) with 2 mu/p replaced by r0 = 2/sum_b nu(ab), so that the
-     heat flux decays by alpha^3 = (r0 - Pr dt)/(r0 + Pr dt), the
+   - for N >> 1 the thermal velocity decays per step by alpha, Kim and Jun
+     (2025b) Eq. (15) with 2 mu/p replaced by r0 = 2/sum_b nu(ab), so that
+     the heat flux decays by alpha^3 = (r0 - Pr dt)/(r0 + Pr dt), the
      trapezoidal rule for the rate Pr sum_b nu(ab) of Kim and Jun (2025a)
-     Eq. (95); the exchange parts of Eq. (50) stay as in the ESFPM model
-   - the update sigma^' = alpha^2 (sigma^ - rho u^u^) + b2 rho lam
-     + rho u^'u^', b2 = 1 - alpha^2, u^' = unew, gives sigma^' = sigtrap
-     for the traceless part of rho lam
-       beta sigma^ - rho u^u^ + (1 - beta) S,
-       S = (sigtrap - rr sigma^ + rho (u^u^ - u^'u^'))/(1 - rr),
-       beta = (rr - alpha^2)/b2, Kim and Jun (2025b) Eq. (16),
-       rr = (r0 - dt)/(r0 + dt)
-     which is Kim and Jun (2025a) Eq. (72) for beta = beta0 and dt -> 0;
-     for a single species sigtrap = rr sigma^
-   - temperature: T~ = T_tr + dT/b2, dT the change of T_tr from the
-     exchange between species, the internal energy release Q and the
-     diffusion velocity over the step
-   if T~ < 0 or rho lam is not positive definite, alpha^2 is lowered,
-     see below
+     Eq. (95); the exchange parts of Eq. (50) stay as in the ESFPM model;
+     for ESFPM+ it is the factor raq of mix_heat_trap()
+   - the noise covariance b2 lam is chosen so that the stress after the step
+     is sigtrap and the temperature that of the exchange between species,
+     the internal energy release Q and the diffusion velocity
+   for N particles, the conservation of the momentum and energy of each
+     species, the exchange of random momentum and energy, and the third
+     moment that vmix and u^ carry change these relations at the order of
+     1/N, as for one species, see coeffs_fpm()
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_coeffs_usp(MixSpecies &s)
 {
+  int a = &s - msp;
   double dt = update->dt;
-  double prandtl = s.prandtl;
-
-  // alpha and beta, Kim and Jun (2025b) Eqs. (15)-(16)
+  double np = s.np;
+  double h = s.hn;
 
   double r0 = 2.0/s.sumnu;
-  double rr = (r0-dt)/(r0+dt);
-  double alpha = cbrt((r0-prandtl*dt)/(r0+prandtl*dt));
-  double b2 = 1.0 - alpha*alpha;
-  double beta = 0.0;
+  double rq = s.prandtl*dt/r0;
+  double aq = (1.0-rq)/(1.0+rq);
+  if (model == ESFPMPLUS && s.mtrapok && s.raq < 1.0) aq = MAX(s.raq,-1.0);
+  s.nlflag = 0;
+  s.estr = 0.0;
+  for (int k = 0; k < 9; k++) s.em[k] = 0.0;
+  for (int i = 0; i < 3; i++) s.gd[i] = 0.0;
 
   // change of the temperature over the step: exchange between species,
   //   internal energy release, diffusion velocity
+  // the thermal velocities also take the change of the energy of the
+  //   random part of the diffusion velocity, of which the part that is
+  //   linear in uran goes to eran
 
-  double u2 = s.r1[0]*s.r1[0] + s.r1[1]*s.r1[1] + s.r1[2]*s.r1[2];
-  double un2 = s.unew[0]*s.unew[0] + s.unew[1]*s.unew[1] +
-    s.unew[2]*s.unew[2];
-  double dtemp = s.dthat - (un2-u2)/(3.0*s.rgas) +
+  double *u = s.r1, *un = s.unew, *ur = s.uran;
+  double u2 = u[0]*u[0] + u[1]*u[1] + u[2]*u[2];
+  double un2 = un[0]*un[0] + un[1]*un[1] + un[2]*un[2];
+  double ur2 = ur[0]*ur[0] + ur[1]*ur[1] + ur[2]*ur[2];
+  double dtemp = s.dthat - (un2+ur2-u2)/(3.0*s.rgas) +
     2.0*s.qstep/(3.0*s.rho*s.rgas);
+  s.eran -= s.mass*np*(un[0]*ur[0] + un[1]*ur[1] + un[2]*ur[2]);
 
-  // traceless parts of rho lam - R T~ rho delta = beta*A + B, with
-  //   A = sigma^ - S, B = -rho u^u^ + S
+  // a single particle has no thermal velocity
+
+  double rt = s.rgas*s.ttr;
+  if (s.np < 2) {
+    s.alpha = 0.0;
+    s.b2 = 1.0;
+    s.tau = s.taui = r0;
+    for (int k = 0; k < 6; k++) s.lam[k] = s.chol[k] = s.pth[k] = 0.0;
+    mix_internal(s,0.0,1.0,r0);
+    return;
+  }
+
+  // ta = traceless part of <C~_i C~_j>, C~ = C^ - u^, tb = that after the
+  //   step
 
   double ta[6],tb[6];
   for (int i = 0; i < 3; i++)
     for (int j = i; j < 3; j++) {
       int k = SYM[i][j];
       double d = (i == j) ? 1.0 : 0.0;
-      double uu = s.r1[i]*s.r1[j] - d*u2/3.0;
-      double nn = s.unew[i]*s.unew[j] - d*un2/3.0;
-      double sk = (s.sigtrap[k] - rr*s.sig[k] + s.rho*(uu-nn))/(1.0-rr);
-      ta[k] = s.sig[k] - sk;
-      tb[k] = -s.rho*uu + sk;
+      ta[k] = s.sig[k]/s.rho - (u[i]*u[j] - d*u2/3.0);
+      tb[k] = s.sigtrap[k]/s.rho - (un[i]*un[j] - d*un2/3.0);
     }
 
-  // positivity: if alpha^2 of Kim and Jun (2025b) Eq. (15) fails, the
-  //   largest alpha^2 below it that succeeds, by bisection; lowering
-  //   alpha^2 at fixed rr raises beta, as in Kim and Jun (2025b) Sec. 3.1.2,
-  //   and also b2, so that it covers a temperature decrease dT below
-  //   -b2 T_tr, which the velocity update cannot give otherwise; the
-  //   sign of alpha is the one whose heat flux decay is closer to that
-  //   of the Prandtl number, Kim and Jun (2025b) Eqs. (29)-(31)
+  double dlim = 0.0;
+  double gtar = aq;
+
+  // factor aq of the third moment <C~_i C~^2> over the step, for which that
+  //   of the gas changes by its factor, gq: the moment about vmix, f3 of
+  //   that of the gas, changes as in mix_heat_trap(), and the part fu of
+  //   it that the diffusion velocity carries by the factor muv
+  // for one species this is the factor of coeffs_fpm()
+
+  if (s.np > 2) {
+    double fc = (1.0-h)*(1.0-2.0*h);
+    double fu = s.f3 - fc;
+    double gc = (s.f3 + aq - 1.0 -
+                 (1.0-s.qm)*s.dmv - fu*s.muv) / fc;
+
+    gtar = MAX(gc,0.5*(aq-1.0));
+    aq = MIN(gtar,1.0-0.1*(1.0-aq));
+    dlim = 0.5*(1.0 - pow(fabs(aq),2.0/3.0));
+  }
+
+  // the noise supplies the exchange of thermal energy up to a fraction
+  //   dlim of that energy, about half of its own; the rest scales the relaxed
+  //   velocities, decayed ones and noise, by fs, which keeps their
+  //   distribution in equilibrium and is possible for any temperature after
+  //   the step
+  // the noise alone could not supply an energy loss of more than its own, as
+  //   is frequent for few particles; dlim is the same for a loss and a
+  //   gain, so that the scaling is as often larger as smaller than 1
+  // heating by more than a factor of FSMAX, which would amplify the
+  //   velocities, is left to the noise
+  // from here on tb and dtemp are those of the state before the scaling
+
+  double fs2 = 1.0;
+  double tnew = s.ttr + dtemp;
+  if (s.ttr > 0.0 && tnew > 0.0) {
+    double dn = MIN(MAX(dtemp,-dlim*s.ttr),dlim*s.ttr);
+    fs2 = MIN(tnew/(s.ttr+dn),FSMAX);
+  }
+  double drest = (tnew > 0.0) ? tnew/fs2 - s.ttr : dtemp;
+  double fs = sqrt(fs2);
+  double pnew[6];
+  for (int k = 0; k < 6; k++) {
+    pnew[k] = tb[k] + ((k < 3) ? MAX(s.rgas*tnew,0.0) : 0.0);
+    tb[k] /= fs2;
+  }
+  dtemp = drest;
+
+  // decay factor alpha of the thermal velocity and variance e2 of the
+  //   random strain, as in coeffs_fpm(), with the fraction dq of the
+  //   thermal energy that the species gives away
+
+  double dq = (s.ttr > 0.0) ? -dtemp/s.ttr : 0.0;
+  dq = MAX(dq,-1.0);
+  dq = MIN(dq,1.0);
+  double fran = 1.0;
+  if (s.ttr > 0.0)
+    fran = 1.0 + 0.375*s.eran*s.eran/pow(1.5*np*s.mass*rt,2.0);
+  aq /= fran;
+  gtar /= fran;
+  double e2 = 0.0;
+  double aabs = strain_decay(aq,s.rrvar,np,dq,e2);
+
+  // if the noise cannot give the changes of the thermal energy and stress,
+  //   since T~ < 0 or its covariance is not positive definite, the
+  //   decayed velocities take what is missing, see usp_map()
+  // for few particles this is frequent: the exchange with the diffusion
+  //   velocity, whose energy is of the order of k T/2 per species, is not
+  //   small against the noise of a species that relaxes slowly, as a heavy
+  //   one in a light gas
+  // if that is not possible either, the largest alpha^2 below that succeeds,
+  //   by bisection, as in Kim and Jun (2025b) Sec. 3.1.2; it raises b2, so
+  //   that it covers a temperature decrease dT below -b2 T_tr
   // alpha = 0 samples the state after the step itself, which succeeds
   //   unless that state is unphysical; then the diffusion is isotropic
   //   with T~ = max(T_tr + dT, 0) and the stress is not kept
 
-  double a20 = alpha*alpha;
-  if (b2 <= SMALL) {
-    a20 = 1.0 - SMALL;
-    alpha = (alpha < 0.0) ? -sqrt(a20) : sqrt(a20);
-  }
-  if (!usp_trial(s,rr,dtemp,ta,tb,b2,beta,a20)) {
-    if (usp_trial(s,rr,dtemp,ta,tb,b2,beta,0.0)) {
-      double lo = 0.0, hi = a20;
-      for (int ib = 0; ib < 20; ib++) {
+  double e2max = e2;
+  double a2 = aabs*aabs;
+  double mp[9] = {1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0};
+  int domap = 0;
+  if (!usp_trial(s,dtemp,ta,tb,a2,e2max,e2)) {
+    double lo = 0.0, hi = a2;
+    if (usp_map(s,dtemp,ta,tb,a2,e2max,e2,mp)) domap = 1;
+    else if (usp_trial(s,dtemp,ta,tb,0.0,e2max,e2)) {
+      while (hi-lo > ATOL*(1.0-lo)) {
         double mid = 0.5*(lo+hi);
-        if (usp_trial(s,rr,dtemp,ta,tb,b2,beta,mid)) lo = mid;
+        if (usp_trial(s,dtemp,ta,tb,mid,e2max,e2)) lo = mid;
         else hi = mid;
       }
-      usp_trial(s,rr,dtemp,ta,tb,b2,beta,lo);
-      double a1 = sqrt(lo), a2 = -a1;
-      double pr1 = r0*(1.0-a1*a1*a1) / (dt*(1.0+a1*a1*a1));
-      double pr2 = r0*(1.0-a2*a2*a2) / (dt*(1.0+a2*a2*a2));
-      alpha = (fabs(pr1-prandtl) <= fabs(pr2-prandtl)) ? a1 : a2;
+      usp_trial(s,dtemp,ta,tb,lo,e2max,e2);
+      a2 = lo;
     } else {
-      alpha = 0.0;
-      b2 = 1.0;
-      beta = rr;
-      s.ttil = MAX(s.ttr + dtemp,0.0);
-      double rt = s.rgas*s.ttil;
-      s.lam[0] = s.lam[1] = s.lam[2] = rt;
+      a2 = e2 = 0.0;
+      fs2 = fs = 1.0;
+      s.ttil = MAX(tnew,0.0);
+      double rtil = s.rgas*s.ttil;
+      s.lam[0] = s.lam[1] = s.lam[2] = rtil;
       s.lam[3] = s.lam[4] = s.lam[5] = 0.0;
-      s.chol[0] = s.chol[2] = s.chol[5] = sqrt(rt);
+      s.chol[0] = s.chol[2] = s.chol[5] = sqrt(rtil);
       s.chol[1] = s.chol[3] = s.chol[4] = 0.0;
+      for (int k = 0; k < 6; k++)
+        pnew[k] = (k < 3) ? s.rgas*s.ttil : 0.0;
     }
   }
 
-  s.beta = beta;
-  s.alpha = alpha;
-  s.b2 = b2;
-  s.tau = s.taui = r0*(1.0-beta);
+  s.b2 = 1.0 - a2;
+  s.alpha = (aq < 0.0) ? -sqrt(a2) : sqrt(a2);
+  s.tau = s.taui = r0;
+  mix_internal(s,s.alpha,s.b2,s.tau);
 
-  mix_internal(s,alpha,b2,s.tau);
-  s.nlflag = 0;
+  // energy per particle of the random strain and map, second moments after
+  //   the step
+
+  s.estr = 5.0*e2*fs2*s.mass*rt;
+  if (domap) s.estr += 1.5*s.mass*s.rgas*fs2*dtemp;
+  for (int k = 0; k < 6; k++) s.pth[k] = pnew[k];
+
+  // random strain, then the map of usp_map(): the thermal velocities decay
+  //   with alpha + em
+
+  double es[6] = {0.0,0.0,0.0,0.0,0.0,0.0};
+  if (e2 > 0.0) random_strain(s.alpha,sqrt(e2),rt,ta,es);
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) {
+      double sum = 0.0;
+      if (domap)
+        for (int k = 0; k < 3; k++)
+          sum += mp[i*3+k]*(es[SYM[k][j]] + ((k == j) ? s.alpha : 0.0));
+      else sum = es[SYM[i][j]] + ((i == j) ? s.alpha : 0.0);
+      s.em[i*3+j] = fs*(sum - ((i == j) ? s.alpha : 0.0));
+    }
+
+  s.alpha *= fs;
+  for (int i = 0; i < 3; i++) s.gd[i] = 0.0;
+  for (int k = 0; k < 6; k++) {
+    s.lam[k] *= fs2;
+    s.chol[k] *= fs;
+  }
+  if (s.np >= GDMIN && (model == ESFPMPLUS || domap || fs2 != 1.0 || gtar > aq))
+    usp_drift(s,gtar,e2*fs2,mp);
 }
 
 /* ----------------------------------------------------------------------
-   trial of mix_coeffs_usp() for alpha^2 = A2 of species S: sets B2 =
-     1 - A2, BETA = (RR - A2)/B2, ttil = T_tr + DTEMP/B2, lam = R T~ delta
-     + (BETA*TA + TB)/rho and chol
-   returns 1 if T~ >= 0 and lam is positive definite, else 0
+   trial of mix_coeffs_usp() for alpha^2 = A2 of species S and the variance
+     E2 <= E2MAX of the random strain: the noise covariance b2 lam
+     is isotropic with the energy that the step leaves for the noise, plus
+     the traceless part gn for which the stress after the step is TB, see
+     coeffs_fpm()
+   returns 1 if it is positive definite, else 0
 ------------------------------------------------------------------------- */
 
-int CollideFP::usp_trial(MixSpecies &s, double rr, double dtemp,
-                         double *ta, double *tb, double &b2, double &beta,
-                         double a2)
+int CollideFP::usp_trial(MixSpecies &s, double dtemp, double *ta, double *tb,
+                         double a2, double e2max, double &e2)
 {
-  b2 = 1.0 - a2;
-  beta = (rr - a2)/b2;
-  s.ttil = s.ttr + dtemp/b2;
-  if (s.ttil < 0.0) return 0;
-  double rt = s.rgas*s.ttil;
-  for (int k = 0; k < 6; k++) s.lam[k] = (beta*ta[k] + tb[k])/s.rho;
-  for (int k = 0; k < 3; k++) s.lam[k] += rt;
+  double np = s.np;
+  double b2 = 1.0 - a2;
+  double e = b2*s.ttr + dtemp;
+  if (e <= 0.0) return 0;
+  e2 = (s.ttr > 0.0) ? MIN(e2max,STRAINMAX*e/s.ttr) : 0.0;
+  e -= 10.0/3.0*e2*s.ttr;
+  double bn = (s.ttr > 0.0) ? e/s.ttr : 0.0;
+  double rt = s.rgas*e;
+
+  for (int k = 0; k < 6; k++) {
+    double gn = ((3.0*np-2.0)*(tb[k] - (a2-7.0/3.0*e2)*ta[k]) + bn*ta[k]) /
+      (3.0*np-5.0);
+    s.lam[k] = (gn + ((k < 3) ? rt : 0.0)) / b2;
+  }
   return cholesky3(s.lam,s.chol);
+}
+
+/* ----------------------------------------------------------------------
+   drift gd_i (C~^2 - <C~^2>) of species S that gives its third moment
+     q_i = <C~_i C~^2> the factor GTAR over the step, if the decay of the
+     thermal velocities with H = alpha MP does not, since it also changes
+     their energy and stress by the linear map MP
+   the random strain, of variance E2, changes q by the mean factor gs; its
+     random changes of q belong to the fluctuations in equilibrium
+   the noise, orthogonal to the thermal velocities, takes
+     kn alpha (lam_ij q_j + 2 lam_jk <C~_i C~_j C~_k>)
+   the drift adds alpha^2 B gd to q, with
+     B_ij = (<C~^4> - <C~^2>^2) delta_ij +
+       2 (<C~^2 C~_i C~_j> - <C~^2> <C~_i C~_j>)
+     of the cell, 10 (RT)^2 delta_ij for N >> 1 in equilibrium; it changes
+     stress and energy only in second order
+   SPARTA's own; a small part of the nonlinear drift of ESFPM+
+------------------------------------------------------------------------- */
+
+void CollideFP::usp_drift(MixSpecies &s, double gtar, double e2, double *mp)
+{
+  double *u = s.r1;
+  double rt = s.rgas*s.ttr;
+  if (rt <= 0.0 || s.alpha*s.alpha < MAPMIN) return;
+  double gs = 1.0 + 6.0*e2/(s.alpha*s.alpha);
+  double kn = s.b2/((3.0*s.np-4.0)*rt);
+
+  // t = <C~_i C~_j C~_k>, q its contraction, hq = H q
+
+  double hm[3][3],hh[3][3];
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++)
+      hm[i][j] = s.alpha*mp[i*3+j];
+  for (int j = 0; j < 3; j++)
+    for (int k = 0; k < 3; k++)
+      hh[j][k] = hm[0][j]*hm[0][k] + hm[1][j]*hm[1][k] + hm[2][j]*hm[2][k];
+
+  double q[3],p[3],qn[3];
+  for (int l = 0; l < 3; l++) {
+    q[l] = p[l] = qn[l] = 0.0;
+    for (int j = 0; j < 3; j++)
+      for (int k = 0; k < 3; k++) {
+        double t = s.r3[l][j][k] - u[l]*s.r2[SYM[j][k]] -
+          u[j]*s.r2[SYM[l][k]] - u[k]*s.r2[SYM[l][j]] + 2.0*u[l]*u[j]*u[k];
+        if (j == k) q[l] += t;
+        p[l] += hh[j][k]*t;
+        qn[l] += 2.0*s.lam[SYM[j][k]]*t;
+      }
+  }
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) qn[i] += s.lam[SYM[i][j]]*q[j];
+
+  // qt = q after the step: ESFPM+ takes the third moment about vmix of
+  //   mix_heat_trap(), less the part that the new diffusion velocity carries
+
+  double qt[3];
+  for (int i = 0; i < 3; i++) qt[i] = gtar*q[i];
+  if (model == ESFPMPLUS && s.mtrapok) {
+    double *un = s.unew;
+    double e = s.pth[0] + s.pth[1] + s.pth[2] +
+      un[0]*un[0] + un[1]*un[1] + un[2]*un[2];
+    for (int i = 0; i < 3; i++) {
+      qt[i] = s.mtrap[i]/s.rho - un[i]*e;
+      for (int j = 0; j < 3; j++) qt[i] -= 2.0*s.pth[SYM[i][j]]*un[j];
+    }
+  }
+
+  double c2 = 3.0*rt;
+  double u2 = u[0]*u[0] + u[1]*u[1] + u[2]*u[2];
+  double m[3];
+  for (int i = 0; i < 3; i++)
+    m[i] = s.r3[i][0][0] + s.r3[i][1][1] + s.r3[i][2][2];
+  double b[9],w4 = 0.0;
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 3; j++) {
+      double r2 = s.r2[SYM[i][j]];
+      double w = s.r4[SYM[i][j]] - u[j]*m[i] - u[i]*m[j] + u[i]*u[j]*s.c2avg +
+        u2*(r2 - 3.0*u[i]*u[j]);
+      for (int k = 0; k < 3; k++)
+        w -= 2.0*u[k]*(s.r3[k][i][j] - u[i]*s.r2[SYM[k][j]] -
+                       u[j]*s.r2[SYM[k][i]]);
+      if (i == j) w4 += w;
+      b[i*3+j] = 2.0*(w - c2*(r2 - u[i]*u[j]));
+    }
+  // hd = decayed <C~_i C~^2> without the drift, eh its energy,
+  //   kn alpha qn the part that the noise takes
+
+  double hd[3],hq[3],eh = 0.0;
+  for (int i = 0; i < 3; i++) {
+    b[i*3+i] += w4 - c2*c2;
+    hd[i] = gs*(hm[i][0]*p[0] + hm[i][1]*p[1] + hm[i][2]*p[2]);
+    hq[i] = hm[i][0]*q[0] + hm[i][1]*q[1] + hm[i][2]*q[2];
+    for (int j = 0; j < 3; j++)
+      eh += hh[i][j]*(s.r2[SYM[i][j]] - u[i]*u[j]);
+  }
+
+  // the decayed velocities are scaled by fe to keep the energy eh, else the
+  //   noise would supply that of the drift
+  // fe^3 changes q, which the 2nd pass accounts for
+  // the drift stays below a fraction GDMAX of the thermal velocity
+
+  double fe = 1.0;
+  for (int pass = 0; pass < 2; pass++) {
+    double bw[9],rhs[3];
+    for (int k = 0; k < 9; k++) bw[k] = b[k];
+    for (int i = 0; i < 3; i++)
+      rhs[i] = ((qt[i] + kn*s.alpha*qn[i])/(fe*fe*fe) - hd[i]) /
+        (s.alpha*s.alpha);
+    double amp = BIG;
+    if (solve_linear(3,bw,rhs,s.gd))
+      amp = sqrt(3.0*rt*(s.gd[0]*s.gd[0] + s.gd[1]*s.gd[1] +
+                         s.gd[2]*s.gd[2]));
+    double eg = 0.0;
+    if (amp < BIG)
+      for (int i = 0; i < 3; i++) {
+        if (amp > GDMAX) s.gd[i] *= GDMAX/amp;
+        eg += s.gd[i]*(2.0*hq[i] + s.gd[i]*(w4 - c2*c2));
+      }
+    if (!(amp < BIG) || eh <= 0.0 || eh+eg <= 0.0) {
+      s.gd[0] = s.gd[1] = s.gd[2] = 0.0;
+      return;
+    }
+    fe = sqrt(eh/(eh+eg));
+  }
+  for (int i = 0; i < 3; i++) {
+    for (int j = 0; j < 3; j++) {
+      double d = (i == j) ? s.alpha : 0.0;
+      s.em[i*3+j] = fe*(s.em[i*3+j] + d) - d;
+    }
+    s.gd[i] *= fe;
+  }
+
+  // the noise takes back the change of the stress by the drift, as far as its
+  //   covariance stays positive definite
+
+  if (model != ESFPMPLUS || s.b2 <= SMALL) return;
+  double lnew[6],cnew[6];
+  double tr = 2.0/3.0*(s.gd[0]*hq[0] + s.gd[1]*hq[1] + s.gd[2]*hq[2]);
+  for (int i = 0; i < 3; i++)
+    for (int j = i; j < 3; j++) {
+      int k = SYM[i][j];
+      lnew[k] = s.lam[k] -
+        fe*(s.gd[i]*hq[j] + s.gd[j]*hq[i] - ((i == j) ? tr : 0.0))/s.b2;
+    }
+  if (cholesky3(lnew,cnew))
+    for (int k = 0; k < 6; k++) {
+      s.lam[k] = lnew[k];
+      s.chol[k] = cnew[k];
+    }
+}
+
+/* ----------------------------------------------------------------------
+   for a species S for which usp_trial() fails: noise of the energy b2 T_tr
+     without the change DTEMP, with as much of its traceless part as keeps
+     it positive definite, and a linear map MP of the decayed velocities
+     alpha C~ that gives the rest of the energy and stress after the step
+   with p = <C~_i C~_j> and the second moments p' that the decayed velocities
+     have to take, MP = L' L^-1 for the Cholesky factors of p' and
+     alpha^2 p, so that these moments are exact for the velocities of the
+     cell
+   for less than 5 particles, or if p' is not positive definite, MP scales
+     the velocities to the energy, and the stress is not exact
+   returns 0 if the decayed velocities cannot take the change
+   SPARTA's own
+------------------------------------------------------------------------- */
+
+int CollideFP::usp_map(MixSpecies &s, double dtemp, double *ta, double *tb,
+                       double a2, double e2max, double &e2, double *mp)
+{
+  if (s.ttr <= 0.0 || a2 < MAPMIN) return 0;
+  double np = s.np;
+  double b2 = 1.0 - a2;
+  double rt = s.rgas*s.ttr;
+  double fs = 1.0 + dtemp/(s.ttr*a2);
+  if (fs < MAPMIN) return 0;
+
+  e2 = MIN(e2max,STRAINMAX*b2);
+  double bn = b2 - 10.0/3.0*e2;
+  double gn[6],neg[6];
+  for (int k = 0; k < 6; k++) {
+    gn[k] = ((3.0*np-2.0)*(tb[k] - (a2-7.0/3.0*e2)*ta[k]) + bn*ta[k]) /
+      (3.0*np-5.0);
+    neg[k] = -gn[k];
+  }
+  double gmax = eigmax3(neg);
+  if (gmax > MAPNOISE*bn*rt)
+    for (int k = 0; k < 6; k++) gn[k] *= MAPNOISE*bn*rt/gmax;
+  for (int k = 0; k < 6; k++)
+    s.lam[k] = (gn[k] + ((k < 3) ? bn*rt : 0.0)) / b2;
+  if (!cholesky3(s.lam,s.chol)) return 0;
+
+  // pn = second moments that the decayed velocities have to take, less the
+  //   mean change by the random strain
+  // MP = Lnew Lold^-1, by forward substitution
+
+  if (s.np >= 5) {
+    double po[6],pn[6],lo[6],ln[6];
+    for (int k = 0; k < 6; k++) {
+      double d = (k < 3) ? 1.0 : 0.0;
+      po[k] = a2*(ta[k] + d*rt);
+      pn[k] = tb[k] - ((3.0*np-5.0)*gn[k] - bn*ta[k])/(3.0*np-2.0) +
+        7.0/3.0*e2*ta[k] + d*(a2*rt + s.rgas*dtemp);
+    }
+    if (cholesky3(po,lo) && cholesky3(pn,ln)) {
+      mp[0] = ln[0]/lo[0];
+      mp[4] = ln[2]/lo[2];
+      mp[8] = ln[5]/lo[5];
+      mp[3] = (ln[1] - mp[4]*lo[1])/lo[0];
+      mp[7] = (ln[4] - mp[8]*lo[4])/lo[2];
+      mp[6] = (ln[3] - mp[7]*lo[1] - mp[8]*lo[3])/lo[0];
+      mp[1] = mp[2] = mp[5] = 0.0;
+      if (mp[0] < MAPMAX && mp[4] < MAPMAX && mp[8] < MAPMAX) return 1;
+    }
+  }
+
+  fs = sqrt(fs);
+  for (int k = 0; k < 9; k++) mp[k] = (k % 4) ? 0.0 : fs;
+  return 1;
 }
 
 /* ----------------------------------------------------------------------
@@ -1339,7 +1925,7 @@ void CollideFP::mix_internal(MixSpecies &s, double a, double b2, double tau)
       erel = MAX(s.erot + de/b2,0.0);
     } else de = 0.0;
     s.ktrot = 2.0*erel/s.xirot;
-    s.erotexp = s.erot + de;
+    s.erotexp = MAX(s.erot + de + s.rotran,0.0);
   }
   s.qvib = 0.0;
   s.levexp = s.lev;
@@ -1358,7 +1944,7 @@ void CollideFP::mix_internal(MixSpecies &s, double a, double b2, double tau)
       lrel = MAX(s.lev + dl/b2,0.0);
     } else dl = 0.0;
     s.qvib = lrel/(1.0+lrel);
-    s.levexp = s.lev + dl;
+    s.levexp = MAX(s.lev + dl,0.0);
   }
 }
 
@@ -1400,6 +1986,7 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
 
   double etrold = 0.0, erotold = 0.0, evibold = 0.0;
   double *cown = mcoef[icell];
+  int usp = (scheme == USP);
   double wt[125];
 
   for (int a = 0; a < nmix; a++) {
@@ -1413,6 +2000,12 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
 
     double npmin = MAX(2,MIN(nmin,s.np));
     double eexp = 0.0;
+    double *em = &cown[mghost + MT_N*a + MT_EM];
+    double *uown = &cown[mghost + MT_N*a + MT_U];
+    double *gd = &cown[mghost + MT_N*a + MT_GD];
+    double c2own = cown[mghost + MT_N*a + MT_C2];
+    for (int i = 0; i < 3; i++) s.sv[i] = s.sw[i] = 0.0;
+    s.svv = s.svw = s.sww = 0.0;
 
     for (int n = 0; n < s.np; n++) {
       int m = s.first + n;
@@ -1496,17 +2089,44 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
       else
         for (int i = 0; i < 3; i++)
           vd[i] = vm[i] + unew[i] + ea*(ch[i]-r1[i]) + fn*nl[i];
-      v[0] = vd[0] + eb*(l[0]*g0);
-      v[1] = vd[1] + eb*(l[1]*g0 + l[2]*g1);
-      v[2] = vd[2] + eb*(l[3]*g0 + l[4]*g1 + l[5]*g2);
+      double w[3];
+      w[0] = eb*(l[0]*g0);
+      w[1] = eb*(l[1]*g0 + l[2]*g1);
+      w[2] = eb*(l[3]*g0 + l[4]*g1 + l[5]*g2);
+
+      // scheme usp: with the random strain and map of the own cell; the
+      //   noise is added in mix_correct(), v is relative to vmix until then
+
+      if (usp) {
+        eexp += 0.5*s.mass*ssq(vd,vmix);
+        double dc[3] = {co[0]-uown[0], co[1]-uown[1], co[2]-uown[2]};
+        vd[0] += em[0]*dc[0] + em[1]*dc[1] + em[2]*dc[2];
+        vd[1] += em[3]*dc[0] + em[4]*dc[1] + em[5]*dc[2];
+        vd[2] += em[6]*dc[0] + em[7]*dc[1] + em[8]*dc[2];
+        double dc2 = dc[0]*dc[0] + dc[1]*dc[1] + dc[2]*dc[2] - c2own;
+        for (int i = 0; i < 3; i++) {
+          vd[i] += gd[i]*dc2;
+          v[i] = vd[i] - vmix[i];
+          noise[m][i] = w[i];
+          s.sv[i] += v[i];
+          s.sw[i] += w[i];
+          s.svv += v[i]*v[i];
+          s.svw += v[i]*w[i];
+          s.sww += w[i]*w[i];
+        }
+      } else for (int i = 0; i < 3; i++) v[i] = vd[i] + w[i];
 
       // expected translational energy after the update, relative to
       //   vmix of the own cell, for mix_correct()
+      // scheme usp: that of the decay by alpha, above, plus the mean energy
+      //   of the random strain and map, estr, so that the small energy of
+      //   the drift gd and the random one of the strain do not heat the
+      //   species
 
-      double dd = 0.0, ll = 0.0;
-      for (int i = 0; i < 3; i++) dd += (vd[i]-vmix[i])*(vd[i]-vmix[i]);
+      double ll = 0.0;
       for (int k = 0; k < 6; k++) ll += l[k]*l[k];
-      eexp += 0.5*s.mass*(dd + eb*eb*ll);
+      if (!usp) eexp += 0.5*s.mass*ssq(vd,vmix);
+      eexp += 0.5*s.mass*eb*eb*ll;
 
       // rotational energy
 
@@ -1527,6 +2147,7 @@ void CollideFP::mix_advance(int icell, int np, double *eold)
         if (vibmode) vibmode[fplist[m]][0] = lev;
       }
     }
+    if (usp) eexp += s.np*cown[mghost + MT_N*a + MT_ESTR];
     s.etrexp = eexp;
   }
 
@@ -1587,7 +2208,20 @@ void CollideFP::mix_correct(int np, double *eold)
       for (int n = 0; n < s.np; n++)
         itotal += static_cast<int>
           (floor(particles[fplist[s.first+n]].evib/kthetav + 0.5));
-      int itarget = static_cast<int> (s.np*s.levexp + rng->uniform());
+
+      // the rounding to whole quanta adds a variance of f (1-f) for a
+      //   fractional part f, which is taken from the random part of the
+      //   exchange, as in fp_update_cell()
+
+      double level = s.np*s.levexp;
+      if (scheme == USP && s.levran != 0.0) {
+        double f = level - floor(level);
+        double lr = s.np*s.levran;
+        double lvar = lr*lr;
+        if (lvar > f*(1.0-f)) level += lr*sqrt(1.0 - f*(1.0-f)/lvar);
+        level = MAX(level,0.0);
+      }
+      int itarget = static_cast<int> (level + rng->uniform());
       int idelta = itarget - itotal;
       while (idelta != 0) {
         if (idelta < 0 && itotal == 0) break;
@@ -1634,7 +2268,12 @@ void CollideFP::mix_correct(int np, double *eold)
   //   Sec. V.B, which then takes up the rest: the internal energy
   //   release and the change of the mixture momentum
 
-  for (int a = 0; a < nmix; a++) {
+  // scheme usp: mix_correct_usp() does this without a scaling of the
+  //   decayed velocities
+
+  if (scheme == USP) mix_correct_usp();
+
+  else for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
     if (s.np < 2) continue;
     double vbar[3] = {0.0,0.0,0.0};
@@ -1712,6 +2351,80 @@ void CollideFP::mix_correct(int np, double *eold)
 }
 
 /* ----------------------------------------------------------------------
+   add the noise to the decayed velocities of mix_advance() for scheme usp
+   the noise of each species adds no momentum, is orthogonal to its decayed
+     thermal velocities and has the energy that is missing to etrexp of
+     mix_advance(), see fp_update_cell()
+   the random parts of the diffusion velocities, uran, and of the energy
+     exchange, eran, are of the order of sqrt(dt), but the energy of the
+     noise of the order of dt, so that the decayed thermal velocities
+     supply them by a scaling with fr
+------------------------------------------------------------------------- */
+
+void CollideFP::mix_correct_usp()
+{
+  Particle::OnePart *particles = particle->particles;
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    if (s.np == 0) continue;
+    double np = s.np;
+    double hm = 0.5*s.mass;
+
+    for (int i = 0; i < 3; i++) {
+      s.sv[i] /= np;
+      s.sw[i] /= np;
+      s.svv -= np*s.sv[i]*s.sv[i];
+      s.svw -= np*s.sv[i]*s.sw[i];
+      s.sww -= np*s.sw[i]*s.sw[i];
+    }
+
+    // c2 = sum of the squared thermal velocities after the step
+    // a target that is not positive is left to the correction of the cell
+
+    double fv = 1.0, fw = 1.0;
+    if (s.np > 1) {
+      double u2 = s.sv[0]*s.sv[0] + s.sv[1]*s.sv[1] + s.sv[2]*s.sv[2];
+      double c2 = s.etrexp/hm - np*u2;
+      double fr = 1.0;
+      if (s.svv > 0.0) {
+        double f2 = 1.0 + s.eran/(hm*s.svv);
+        if (f2 > 0.25) {
+          fr = sqrt(f2);
+          s.svv *= f2;
+          s.svw *= fr;
+        }
+      }
+      c2 += s.eran/hm;
+      double tot = s.svv + 2.0*s.svw + s.sww;
+      c2 = MAX(c2,SMALL*tot);
+      double kap = (s.svv > SMALL*c2) ? s.svw/s.svv : 0.0;
+      double wperp = s.sww - kap*s.svw;
+      if (c2 > s.svv && wperp > SMALL*s.sww) {
+        fw = sqrt((c2-s.svv)/wperp);
+        fv = fr*(1.0 - fw*kap);
+        if (kap == 0.0) {
+          double disc = s.svw*s.svw + s.sww*(c2-s.svv);
+          fw = (sqrt(disc)-s.svw)/s.sww;
+        }
+      } else {
+        fw = (tot > 0.0) ? sqrt(c2/tot) : 0.0;
+        fv = fr*fw;
+      }
+    }
+
+    double um[3];
+    for (int i = 0; i < 3; i++) um[i] = vmix[i] + s.sv[i] + s.uran[i];
+    for (int n = 0; n < s.np; n++) {
+      double *v = particles[fplist[s.first+n]].v;
+      double *w = noise[s.first+n];
+      for (int i = 0; i < 3; i++)
+        v[i] = um[i] + fv*(v[i]-s.sv[i]) + fw*(w[i]-s.sw[i]);
+    }
+  }
+}
+
+/* ----------------------------------------------------------------------
    nonlinear drift coefficients chi_ij (symmetric) and gamma_i of
      species S for ESFPM+, Kim and Jun (2025a) Eqs. (98)-(102)
    N_i = chi_ij (C^_j - <C^_j>) + gamma_i (C^2 - <C^2>), with particle
@@ -1725,7 +2438,7 @@ void CollideFP::mix_correct(int np, double *eold)
    s.nlflag = 1 if the system is solved and the drift kept; nl_solve()
      then lowers s.lam and s.chol by the second order of the drift
    a species whose tau mix_coeffs_es() lowered for its cooling keeps the
-     ESFPM update, as one of small decay factor in mix_nonlinear_usp()
+     ESFPM update
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_nonlinear(MixSpecies &s)
@@ -1796,7 +2509,7 @@ void CollideFP::mix_nonlinear(MixSpecies &s)
   // the drift changes a velocity by up to wn |N| over the step,
   //   wn = tau (1 - exp(-dt/tau)) of Kim and Jun (2025a) Eq. (108)
 
-  nl_solve(s,rhs,-tau*expm1(-dt/tau),-expm1(-2.0*dt/tau),0);
+  nl_solve(s,rhs,-tau*expm1(-dt/tau),-expm1(-2.0*dt/tau));
 }
 
 /* ----------------------------------------------------------------------
@@ -1805,14 +2518,13 @@ void CollideFP::mix_nonlinear(MixSpecies &s)
      (overwritten), for a drift of weight WN over the step and a
      diffusion of weight BB, the factor of lam in the variance that
      the update adds over the step
-   a drift that is not small is dropped, or with CLIP = 1 scaled down
-     to the largest allowed size
+   a drift that is not small is dropped
    sets s.chi, s.gam and s.nlflag = 1 if solved and kept, and lowers
      s.lam and s.chol by the second order of the drift
 ------------------------------------------------------------------------- */
 
 void CollideFP::nl_solve(MixSpecies &s, double *rhs, double wn,
-                         double bb, int clip)
+                         double bb)
 {
   if (bb <= SMALL) return;
 
@@ -1913,10 +2625,7 @@ void CollideFP::nl_solve(MixSpecies &s, double *rhs, double wn,
   for (int k = 0; k < 6; k++) nchi += ((k < 3) ? 1.0 : 2.0)*x[k]*x[k];
   for (int k = 0; k < 3; k++) ngam += x[6+k]*x[6+k];
   double amp = wn*(sqrt(nchi) + sqrt(ngam)*cth);
-  if (amp > NLMAX) {
-    if (!clip) return;
-    for (int k = 0; k < 9; k++) x[k] *= NLMAX/amp;
-  }
+  if (amp > NLMAX) return;
 
   // second order of the drift: wn N adds wn^2 <N_i N_j> to <C^_i C^_j>
   //   over the step, which Eqs. (101)-(102) do not see; it is taken
@@ -1967,6 +2676,52 @@ void CollideFP::nl_solve(MixSpecies &s, double *rhs, double wn,
   for (int k = 0; k < 6; k++) s.chi[k] = f*x[k];
   for (int k = 0; k < 3; k++) s.gam[k] = f*x[6+k];
   s.nlflag = 1;
+}
+
+/* ----------------------------------------------------------------------
+   solve the N x N system A X = B for NRHS right-hand sides, B row-major
+     with NRHS columns, by Gaussian elimination with partial pivoting
+   A and B are overwritten, B with X
+   return 0 if A is singular to working precision
+------------------------------------------------------------------------- */
+
+int CollideFP::solve_multi(int n, int nrhs, double *a, double *b)
+{
+  double amax = 0.0;
+  for (int k = 0; k < n*n; k++) amax = MAX(amax,fabs(a[k]));
+  if (amax <= 0.0) return 0;
+  double tiny = 1.0e-10*amax;
+
+  for (int k = 0; k < n; k++) {
+    int piv = k;
+    for (int i = k+1; i < n; i++)
+      if (fabs(a[i*n+k]) > fabs(a[piv*n+k])) piv = i;
+    if (fabs(a[piv*n+k]) <= tiny) return 0;
+    if (piv != k) {
+      for (int j = 0; j < n; j++) {
+        double t = a[k*n+j];
+        a[k*n+j] = a[piv*n+j];
+        a[piv*n+j] = t;
+      }
+      for (int j = 0; j < nrhs; j++) {
+        double t = b[k*nrhs+j];
+        b[k*nrhs+j] = b[piv*nrhs+j];
+        b[piv*nrhs+j] = t;
+      }
+    }
+    for (int i = k+1; i < n; i++) {
+      double f = a[i*n+k]/a[k*n+k];
+      for (int j = k; j < n; j++) a[i*n+j] -= f*a[k*n+j];
+      for (int j = 0; j < nrhs; j++) b[i*nrhs+j] -= f*b[k*nrhs+j];
+    }
+  }
+  for (int i = n-1; i >= 0; i--) {
+    for (int m = i+1; m < n; m++)
+      for (int j = 0; j < nrhs; j++) b[i*nrhs+j] -= a[i*n+m]*b[m*nrhs+j];
+    double f = 1.0/a[i*n+i];
+    for (int j = 0; j < nrhs; j++) b[i*nrhs+j] *= f;
+  }
+  return 1;
 }
 
 /* ----------------------------------------------------------------------

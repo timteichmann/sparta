@@ -219,7 +219,8 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
   msp = NULL;
   nupair = NULL;
   fric = texch = tdmat = smat = hmat = wmat = NULL;
-  fricmat = fricwork = fricrhs = fricsol = NULL;
+  fricmat = fricwork = fricrhs = fricsol = fricsol2 = stressrhs = NULL;
+  ustep = tstep = NULL;
 
   nchan = 0;
   chan = NULL;
@@ -278,6 +279,10 @@ CollideFP::~CollideFP()
   memory->destroy(fricwork);
   memory->destroy(fricrhs);
   memory->destroy(fricsol);
+  memory->destroy(fricsol2);
+  memory->destroy(stressrhs);
+  memory->destroy(ustep);
+  memory->destroy(tstep);
   chem_free();
   delete irregular;
   delete rng;
@@ -332,6 +337,10 @@ void CollideFP::init()
     memory->destroy(fricwork);
     memory->destroy(fricrhs);
     memory->destroy(fricsol);
+    memory->destroy(fricsol2);
+    memory->destroy(stressrhs);
+    memory->destroy(ustep);
+    memory->destroy(tstep);
     nmix = mixture->nspecies;
     msp = new MixSpecies[nmix];
     memory->create(nupair,nmix,nmix,"collide:nupair");
@@ -345,9 +354,13 @@ void CollideFP::init()
     memory->create(fricwork,nmix*nmix,"collide:fricwork");
     memory->create(fricrhs,nmix,"collide:fricrhs");
     memory->create(fricsol,nmix,"collide:fricsol");
+    memory->create(fricsol2,nmix,"collide:fricsol2");
+    memory->create(stressrhs,nmix*(6+nmix),"collide:stressrhs");
+    memory->create(ustep,nmix*nmix,"collide:ustep");
+    memory->create(tstep,nmix*nmix,"collide:tstep");
     memory->destroy(mcoef);
     mghost = MH_N + MS_N*nmix;
-    mncoef = mghost + 2*nmix;
+    mncoef = mghost + MT_N*nmix;
     if (nmix > 1) memory->create(mcoef,maxcell,mncoef,"collide:mcoef");
   }
 
