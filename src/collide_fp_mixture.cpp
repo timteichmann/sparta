@@ -1738,8 +1738,8 @@ int CollideFP::usp_trial(MixSpecies &s, double dtemp, double *ta, double *tb,
   double rt = s.rgas*e;
 
   for (int k = 0; k < 6; k++) {
-    double gn = ((3.0*np-2.0)*(tb[k] - (a2-7.0/3.0*e2)*ta[k]) + bn*ta[k]) /
-      (3.0*np-5.0);
+    double gn = (tb[k] - (a2 - 7.0/3.0*e2 - bn/(3.0*np-4.0))*ta[k]) *
+      (3.0*np-2.0)/(3.0*np-5.0);
     s.lam[k] = (gn + ((k < 3) ? rt : 0.0)) / b2;
   }
   return cholesky3(s.lam,s.chol);
@@ -1941,8 +1941,8 @@ int CollideFP::usp_map(MixSpecies &s, double dtemp, double *ta, double *tb,
   double bn = b2 - 10.0/3.0*e2;
   double gn[6],neg[6];
   for (int k = 0; k < 6; k++) {
-    gn[k] = ((3.0*np-2.0)*(tb[k] - (a2-7.0/3.0*e2)*ta[k]) + bn*ta[k]) /
-      (3.0*np-5.0);
+    gn[k] = (tb[k] - (a2 - 7.0/3.0*e2 - bn/(3.0*np-4.0))*ta[k]) *
+      (3.0*np-2.0)/(3.0*np-5.0);
     neg[k] = -gn[k];
   }
   double gmax = eigmax3(neg);
@@ -1961,8 +1961,8 @@ int CollideFP::usp_map(MixSpecies &s, double dtemp, double *ta, double *tb,
     for (int k = 0; k < 6; k++) {
       double d = (k < 3) ? 1.0 : 0.0;
       po[k] = a2*(ta[k] + d*rt);
-      pn[k] = tb[k] - ((3.0*np-5.0)*gn[k] - bn*ta[k])/(3.0*np-2.0) +
-        7.0/3.0*e2*ta[k] + d*(a2*rt + s.rgas*dtemp);
+      pn[k] = tb[k] - (3.0*np-5.0)/(3.0*np-2.0)*gn[k] +
+        (bn/(3.0*np-4.0) + 7.0/3.0*e2)*ta[k] + d*(a2*rt + s.rgas*dtemp);
     }
     if (cholesky3(po,lo) && cholesky3(pn,ln)) {
       mp[0] = ln[0]/lo[0];

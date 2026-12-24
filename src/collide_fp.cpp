@@ -972,7 +972,7 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
     //   equilibrium, its mean over the 3N-4 remaining degrees of freedom
     //   changes the factors a^3 and a^2 + b^2 nu of the paper to
     //   a^3 + 6 a e2 - 3 a bn / (3N-4)  and
-    //   a^2 - 7/3 e2 + ((3N-5) gn - bn) / (3N-2),
+    //   a^2 - 7/3 e2 + (3N-5)/(3N-2) gn - bn/(3N-4),
     //   with the noise covariance bn RT delta_ij + gn (Pi_ij - RT delta_ij),
     //   bn = b^2 - dq - 10/3 e2, and the fraction dq of the translational
     //   energy that goes to the internal modes
@@ -988,7 +988,6 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
     //   no energy for the exchange with the internal modes, which
     //   limit_exchange() then limits; rr is kept as far as possible
 
-    double pn = 1.0/(3.0*np-2.0);
     // gmin = least gn/bn for which the covariance is positive definite, from
     //   the largest eigenvalue of Pi_ij - RT delta_ij; its upper bound
     //   sqrt(2/3) times the norm is sufficient for most cells
@@ -1033,7 +1032,8 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
       dq = (etr > 0.0) ? (derot_i+devib_i)/etr : 0.0;
       e2 = MIN(e2max,STRAINMAX*(b2-dq));
       bn = b2 - dq - 10.0/3.0*e2;
-      gn = ((rr-a2+7.0/3.0*e2)/pn + bn) / (3.0*np-5.0);
+      gn = (rr - a2 + 7.0/3.0*e2 + bn/(3.0*np-4.0)) *
+        (3.0*np-2.0)/(3.0*np-5.0);
       if (gn < gmin*bn && !exact) {
         double lmax = eigmax3(pi6);
         gmin = (lmax-rt > SMALL*rt) ? -PDFRAC*rt/(lmax-rt) : -BIG;
@@ -1214,7 +1214,7 @@ void CollideFP::exchange_noise(double np, double ct, double cr, double cv,
 double CollideFP::strain_decay(double aq, double rvar, double np, double dq,
                                double &e2)
 {
-  double pn = 1.0/(3.0*np-2.0);
+  double pn = 1.0/(3.0*np-4.0);
   double ka = 3.0/(3.0*np-4.0);
   double kd = 6.0+10.0/3.0*ka;
   aq = fabs(aq);
