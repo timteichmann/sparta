@@ -107,6 +107,9 @@ enum{M_N,M_VX,M_VY,M_VZ,M_PXX,M_PYY,M_PZZ,M_PXY,M_PXZ,M_PYZ,
 #define ATOL 1.0e-3     // tolerance of 1 - a^2 where a is lowered
 #define NSTRAIN 8       // iterations for the random strain
 #define STRAINMAX 0.25  // most of its variance per noise energy
+#define NNBR 27         // neighbors of a cell in nbr, with itself
+#define NBR_UNKNOWN -1  // entry of nbr not yet looked up
+#define NBR_OTHER -2    // no cell of the same size
 #define NFIXED 10    // fixed-point iterations for nu at its bound
 #define NBISECT 40   // bisections after them if not converged
 
@@ -235,6 +238,12 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
   rng = NULL;
 
   irregular = NULL;
+  gridstamp = -1;
+  nreply = maxreply = nback = 0;
+  replycell = replyghost = NULL;
+  reply = NULL;
+  nbr = NULL;
+  stenfull = NULL;
   maxsend = maxrecv = 0;
   proclist = NULL;
   sbuf = rbuf = NULL;
@@ -288,6 +297,11 @@ CollideFP::~CollideFP()
   memory->destroy(tstep);
   chem_free();
   delete irregular;
+  memory->destroy(replycell);
+  memory->destroy(replyghost);
+  memory->destroy(reply);
+  memory->destroy(nbr);
+  memory->destroy(stenfull);
   delete rng;
 }
 
@@ -382,6 +396,7 @@ void CollideFP::init()
 
   if (interp && !irregular) irregular = new Irregular(sparta);
   if (interp == POLY) poly_init();
+  gridstamp = -1;
 }
 
 /* ----------------------------------------------------------------------
@@ -488,6 +503,7 @@ void CollideFP::collisions()
 
   if (interp) {
     if (!grid->hashfilled) grid->rehash();
+    if (gridstamp != grid->nghostset) grid_reset();
     ghost_exchange();
     if (interp == POLY) poly_stencils();
   }
@@ -1896,26 +1912,42 @@ int CollideFP::target_cell(int icell, double *x)
   if (cells[icell].nsurf > 0) return icell;
 
   double xs[3];
-  int inside = 1;
-  for (int d = 0; d < 3; d++) {
-    if (d == 2 && dimension == 2) {
-      xs[d] = x[d];
-      continue;
-    }
+  int off[3] = {0,0,0};
+  for (int d = 0; d < dimension; d++) {
     xs[d] = x[d] + (hi[d]-lo[d])*(rng->uniform()-0.5);
-    if (xs[d] < lo[d] || xs[d] >= hi[d]) inside = 0;
+    if (xs[d] < lo[d]) off[d] = -1;
+    else if (xs[d] >= hi[d]) off[d] = 1;
   }
-  if (inside) return icell;
+  if (dimension == 2) xs[2] = x[2];
+  if (!off[0] && !off[1] && !off[2]) return icell;
 
   for (int d = 0; d < dimension; d++) {
     if (xs[d] < domain->boxlo[d]) {
-      if (domain->bflag[2*d] != PERIODIC) xs[d] = x[d];
-      else xs[d] += domain->prd[d];
+      if (domain->bflag[2*d] == PERIODIC) xs[d] += domain->prd[d];
+      else {
+        xs[d] = x[d];
+        off[d] = 0;
+      }
     } else if (xs[d] >= domain->boxhi[d]) {
-      if (domain->bflag[2*d+1] != PERIODIC) xs[d] = x[d];
-      else xs[d] -= domain->prd[d];
+      if (domain->bflag[2*d+1] == PERIODIC) xs[d] -= domain->prd[d];
+      else {
+        xs[d] = x[d];
+        off[d] = 0;
+      }
     }
   }
+
+  // a neighbor of the same size is looked up once and then kept in nbr
+  // one of another size depends on xs
+
+  int &jnbr = nbr[icell][13 + off[0] + 3*off[1] + 9*off[2]];
+  if (jnbr == NBR_UNKNOWN) {
+    int j = offset_cell(icell,off);
+    if (j < 0) jnbr = NBR_OTHER;
+    else if (cells[j].nsplit != 1 || cells[j].nsurf > 0) jnbr = icell;
+    else jnbr = j;
+  }
+  if (jnbr != NBR_OTHER) return jnbr;
 
   int jcell = grid->id_find_child(0,0,domain->boxlo,domain->boxhi,xs);
   if (jcell < 0) return icell;
@@ -1924,15 +1956,33 @@ int CollideFP::target_cell(int icell, double *x)
 }
 
 /* ----------------------------------------------------------------------
-   copy the coefficients of owned cells to the ghost cells of other procs
-     within the reach of the pseudo-move, for random interpolation, or of
-     a stencil, for polynomial interpolation
-   the first NGHOST entries of coef, or the first mghost of mcoef for
-     the mixture model
-   each proc requests its ghost cells from their owners, which reply
+   forget all data that depend on the grid and set up the ghost exchange
+   called in the first step of a run and after each change of the grid, on
+     all procs in the same step
 ------------------------------------------------------------------------- */
 
-void CollideFP::ghost_exchange()
+void CollideFP::grid_reset()
+{
+  int nlocal = grid->nlocal;
+  if (interp == POLY)
+    for (int icell = 0; icell < nlocal; icell++) stenfull[icell] = 0;
+  else
+    for (int icell = 0; icell < nlocal; icell++)
+      for (int k = 0; k < NNBR; k++) nbr[icell][k] = NBR_UNKNOWN;
+
+  ghost_plan();
+  gridstamp = grid->nghostset;
+}
+
+/* ----------------------------------------------------------------------
+   set up the communication of ghost_exchange()
+   each proc requests from their owners the ghost cells within the reach of
+     the pseudo-move, for random interpolation, or of a stencil, for
+     polynomial interpolation
+   irregular is left with the plan of the replies
+------------------------------------------------------------------------- */
+
+void CollideFP::ghost_plan()
 {
   Grid::ChildCell *cells = grid->cells;
   int nlocal = grid->nlocal;
@@ -1961,9 +2011,6 @@ void CollideFP::ghost_exchange()
   //   surfaces are not known here, so the owner checks for surfaces
 
   struct Request {int ighost,ilocal;};
-
-  double **gc = (nmix > 1) ? mcoef : coef;
-  int ng = (nmix > 1) ? mghost : NGHOST;
 
   int nsend = 0;
   for (int g = nlocal; g < nlocal+nghost; g++) {
@@ -2001,8 +2048,7 @@ void CollideFP::ghost_exchange()
   }
 
   int nrecv = irregular->create_data_uniform(nsend,proclist,comm->commsortflag);
-  int nreplybytes = sizeof(double)*(ng+2);
-  int need = MAX(nrecv*(int)sizeof(Request),nrecv*nreplybytes);
+  int need = nrecv*(int) sizeof(Request);
   if (need > maxrecv) {
     maxrecv = need;
     memory->destroy(rbuf);
@@ -2010,36 +2056,65 @@ void CollideFP::ghost_exchange()
   }
   irregular->exchange_uniform(sbuf,sizeof(Request),rbuf);
 
-  // reply to requests with coefficients, back to the requesting procs
-  // reply = ighost, valid flag, ng coefficients, as doubles
-
-  int *rproc;
-  memory->create(rproc,MAX(nrecv,1),"collide:rproc");
-  irregular->reverse(nrecv,rproc);
+  nreply = nrecv;
+  int ng = (nmix > 1) ? mghost : NGHOST;
+  if (nreply > maxreply || !reply) {
+    maxreply = MAX(nreply,1);
+    memory->destroy(replycell);
+    memory->destroy(replyghost);
+    memory->create(replycell,maxreply,"collide:replycell");
+    memory->create(replyghost,maxreply,"collide:replyghost");
+  }
+  memory->destroy(reply);
+  memory->create(reply,maxreply*(ng+2),"collide:reply");
 
   Request *rreq = (Request *) rbuf;
-  double *reply;
-  memory->create(reply,MAX(nrecv,1)*(ng+2),"collide:reply");
-  for (int i = 0; i < nrecv; i++) {
+  for (int i = 0; i < nreply; i++) {
     int il = rreq[i].ilocal;
-    double *r = &reply[i*(ng+2)];
-    r[0] = rreq[i].ighost;
-    if (il < 0 || il >= nlocal) {
-      for (int m = 1; m < ng+2; m++) r[m] = 0.0;
-      continue;
-    }
-    r[1] = coefvalid[il];
-    if (cells[il].nsurf != 0 || cells[il].nsplit != 1) r[1] = 0.0;
-    for (int m = 0; m < ng; m++) r[2+m] = (r[1] != 0.0) ? gc[il][m] : 0.0;
+    replycell[i] = (il >= 0 && il < nlocal) ? il : -1;
+    replyghost[i] = rreq[i].ighost;
   }
 
-  int nback = irregular->create_data_uniform(nrecv,rproc,comm->commsortflag);
-  if (nback*nreplybytes > maxrecv) {
-    maxrecv = nback*nreplybytes;
+  int *rproc;
+  memory->create(rproc,maxreply,"collide:rproc");
+  irregular->reverse(nreply,rproc);
+  nback = irregular->create_data_uniform(nreply,rproc,comm->commsortflag);
+  memory->destroy(rproc);
+
+  need = nback*(int) sizeof(double)*(ng+2);
+  if (need > maxrecv) {
+    maxrecv = need;
     memory->destroy(rbuf);
     memory->create(rbuf,maxrecv,"collide:rbuf");
   }
-  irregular->exchange_uniform((char *) reply,nreplybytes,rbuf);
+}
+
+/* ----------------------------------------------------------------------
+   copy the coefficients of owned cells to the ghost cells of other procs
+     found by ghost_plan()
+   the first NGHOST entries of coef, or the first mghost of mcoef for
+     the mixture model
+------------------------------------------------------------------------- */
+
+void CollideFP::ghost_exchange()
+{
+  Grid::ChildCell *cells = grid->cells;
+  double **gc = (nmix > 1) ? mcoef : coef;
+  int ng = (nmix > 1) ? mghost : NGHOST;
+
+  // reply = ighost, valid flag, ng coefficients, as doubles
+
+  for (int i = 0; i < nreply; i++) {
+    int il = replycell[i];
+    double *r = &reply[i*(ng+2)];
+    r[0] = replyghost[i];
+    int valid = il >= 0 && coefvalid[il] && cells[il].nsurf == 0 &&
+      cells[il].nsplit == 1;
+    r[1] = valid;
+    for (int m = 0; m < ng; m++) r[2+m] = valid ? gc[il][m] : 0.0;
+  }
+
+  irregular->exchange_uniform((char *) reply,sizeof(double)*(ng+2),rbuf);
 
   double *back = (double *) rbuf;
   for (int i = 0; i < nback; i++) {
@@ -2048,9 +2123,6 @@ void CollideFP::ghost_exchange()
     coefvalid[g] = static_cast<int> (r[1]);
     for (int m = 0; m < ng; m++) gc[g][m] = r[2+m];
   }
-
-  memory->destroy(rproc);
-  memory->destroy(reply);
 }
 
 /* ----------------------------------------------------------------------
@@ -2075,11 +2147,14 @@ void CollideFP::poly_init()
   memory->destroy(sten);
   memory->destroy(stenwin);
   memory->destroy(stenord);
+  memory->destroy(stenfull);
   sten = stenwin = stenord = NULL;
+  stenfull = NULL;
   if (maxcell) {
     memory->create(sten,maxcell,maxsten,"collide:sten");
     memory->create(stenwin,maxcell,3,"collide:stenwin");
     memory->create(stenord,maxcell,3,"collide:stenord");
+    memory->create(stenfull,maxcell,"collide:stenfull");
   }
 
   memory->destroy(pwr);
@@ -2151,9 +2226,11 @@ void CollideFP::poly_invert(int n, int m, double eta, double (*w)[5])
    stencils of the polynomial reconstruction for all owned FP cells
    a cell cut by surfaces or split, or one for which no stencil of order
      porder or 2 is found by poly_build(), uses its own values
-   the stencils are rebuilt every step, as the cells with fewer than nmin
-     particles change, where Kim, Kim and Jun (2024) choose them once for
-     a fixed grid; SPARTA's own choice
+   the stencil of a cell is kept while the grid does not change and all of
+     its cells have valid coefficients, as Kim, Kim and Jun (2024) choose
+     the stencils once for a fixed grid
+   it is built again in every step in which a cell in its reach has fewer
+     than nmin particles; SPARTA's own choice
    error if a stencil cell inside the box is not known to this proc
 ------------------------------------------------------------------------- */
 
@@ -2164,10 +2241,21 @@ void CollideFP::poly_stencils()
   int nmissing = 0;
 
   for (int icell = 0; icell < nlocal; icell++) {
-    stenord[icell][0] = stenord[icell][1] = stenord[icell][2] = 0;
     if (fpmode[icell] != 1) continue;
+    if (stenfull[icell]) {
+      int *ord = stenord[icell];
+      int n = (ord[0]+1)*(ord[1]+1)*(ord[2]+1);
+      int valid = 1;
+      for (int i = 0; i < n; i++) valid &= (coefvalid[sten[icell][i]] != 0);
+      if (valid) continue;
+    }
+
+    stenfull[icell] = 0;
+    stenord[icell][0] = stenord[icell][1] = stenord[icell][2] = 0;
     if (cells[icell].nsurf > 0 || cells[icell].nsplit != 1) continue;
+    stenmiss = 0;
     int flag = poly_build(icell,porder);
+    if (flag == 1 && !stenmiss) stenfull[icell] = 1;
     if (flag == 0 && porder == 4) {
       stenord[icell][0] = stenord[icell][1] = stenord[icell][2] = 0;
       flag = poly_build(icell,2);
@@ -2283,16 +2371,15 @@ int CollideFP::poly_build(int icell, int nmax)
 }
 
 /* ----------------------------------------------------------------------
-   local index of the cell at offset Off (in cell sizes) from owned cell
-     Icell, wrapped across periodic boundaries as often as needed
-   return -1 if it lies outside the box across a non-periodic boundary,
-     differs from Icell in size or position, is split or cut by surfaces,
-     or has no valid coefficients (fewer than nmin particles, or a
-     ghost cell its owner found cut by surfaces)
+   local index of the cell of the size of owned cell Icell at offset Off (in
+     cell sizes) from it, wrapped across periodic boundaries as often as
+     needed
+   return -1 if it lies outside the box across a non-periodic boundary or
+     the cell there differs from Icell in size or position
    return -2 if the cell inside the box is not known to this proc
 ------------------------------------------------------------------------- */
 
-int CollideFP::poly_lookup(int icell, int *off)
+int CollideFP::offset_cell(int icell, int *off)
 {
   Grid::ChildCell *cells = grid->cells;
   int dimension = domain->dimension;
@@ -2315,7 +2402,6 @@ int CollideFP::poly_lookup(int icell, int *off)
 
   int j = grid->id_find_child(0,0,domain->boxlo,domain->boxhi,x);
   if (j < 0) return -2;
-  if (cells[j].nsplit != 1 || cells[j].nsurf > 0) return -1;
   for (int d = 0; d < dimension; d++) {
     double h = hi[d] - lo[d];
     double hj = cells[j].hi[d] - cells[j].lo[d];
@@ -2323,7 +2409,26 @@ int CollideFP::poly_lookup(int icell, int *off)
     if (fabs(hj-h) > SMALL*domain->prd[d] ||
         fabs(xj-x[d]) > SMALL*domain->prd[d]) return -1;
   }
-  if (!coefvalid[j]) return -1;
+  return j;
+}
+
+/* ----------------------------------------------------------------------
+   the cell found by offset_cell() if it can be part of a stencil
+   return -1 also if it is split or cut by surfaces, or has no valid
+     coefficients (fewer than nmin particles, or a ghost cell its owner
+     found cut by surfaces), the latter with stenmiss set
+------------------------------------------------------------------------- */
+
+int CollideFP::poly_lookup(int icell, int *off)
+{
+  Grid::ChildCell *cells = grid->cells;
+  int j = offset_cell(icell,off);
+  if (j < 0) return j;
+  if (cells[j].nsplit != 1 || cells[j].nsurf > 0) return -1;
+  if (!coefvalid[j]) {
+    stenmiss = 1;
+    return -1;
+  }
   return j;
 }
 
@@ -2688,8 +2793,11 @@ void CollideFP::grow_fp_percell(int n)
     memory->grow(sten,maxcell,maxsten,"collide:sten");
     memory->grow(stenwin,maxcell,3,"collide:stenwin");
     memory->grow(stenord,maxcell,3,"collide:stenord");
+    memory->grow(stenfull,maxcell,"collide:stenfull");
     if (domain->axisymmetric) memory->grow(pwr,maxcell,25,"collide:pwr");
   }
+  if (interp == RANDOM)
+    memory->grow(nbr,maxcell,NNBR,"collide:nbr");
   if (nchan) {
     memory->grow(chemw,maxcell,nchan*CH_N,"collide:chemw");
     chem_reset(old);

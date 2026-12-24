@@ -30,6 +30,9 @@ class Grid : protected Pointers {
   int changed;          // set by notify_changed() when grid/surf topology changes
                         // (e.g. ablation, adaptation); consumed by KOKKOS to
                         // resync per-cell surf graphs to device mid-run
+  int nghostset;        // # of times the ghost cells were acquired or removed,
+                        //   as after every change of the cells of a proc,
+                        //   the same on all procs
   int clumped;          // 1 if grid ownership is clumped, due to RCB
                         // if not, some operations are not allowed
 

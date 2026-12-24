@@ -78,6 +78,7 @@ Grid::Grid(SPARTA *sparta) : Pointers(sparta)
 {
   exist = exist_ghost = clumped = 0;
   changed = 0;
+  nghostset = 0;
   MPI_Comm_rank(world,&me);
 
   gnames = (char **) memory->smalloc(MAXGROUP*sizeof(char *),"grid:gnames");
@@ -474,6 +475,7 @@ void Grid::setup_owned()
 
 void Grid::remove_ghosts()
 {
+  nghostset++;
   hashfilled = 0;
   exist_ghost = 0;
   nghost = nunsplitghost = nsplitghost = nsubghost = nempty = 0;
@@ -490,6 +492,8 @@ void Grid::remove_ghosts()
 
 void Grid::acquire_ghosts(int surfflag)
 {
+  nghostset++;
+
   if (surf->distributed && !surf->implicit) surf->rehash();
 
   if (cutoff < 0.0) acquire_ghosts_all(surfflag);

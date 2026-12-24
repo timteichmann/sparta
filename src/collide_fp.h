@@ -383,6 +383,20 @@ class CollideFP : public CollideVSS {
   int *proclist;
   char *sbuf,*rbuf;
 
+  // data that only depend on the grid, kept until Grid::nghostset changes
+
+  int gridstamp;        // Grid::nghostset they belong to, -1 for none
+  int nreply,maxreply;  // # of coefficient sets sent to ghost cells
+  int nback;            // # received for the ghost cells of this proc
+  int *replycell;       // owned cell of each, -1 if not known
+  int *replyghost;      // local index of the ghost cell on its proc
+  double *reply;
+  int **nbr;            // interp random, per owned cell: cells at offsets
+                        //   -1,0,1 in each dimension, x fastest
+  int *stenfull;        // interp poly, per owned cell: 1 if its stencil is
+                        //   that with all cells of its size available
+  int stenmiss;         // 1 if poly_lookup() met a cell without coefficients
+
   // polynomial reconstruction, Kim, Kim and Jun (2024)
 
   int maxsten;          // (porder+1)^dimension, stencil cells per cell
@@ -453,6 +467,9 @@ class CollideFP : public CollideVSS {
   void poly_init();
   void poly_invert(int, int, double, double (*)[5]);
   void poly_stencils();
+  void grid_reset();
+  void ghost_plan();
+  int offset_cell(int, int *);
   int poly_build(int, int);
   int poly_lookup(int, int *);
   void poly_transform(int, int);
