@@ -473,7 +473,7 @@ class CollideFP : public CollideVSS {
   int poly_build(int, int);
   int poly_lookup(int, int *);
   void poly_transform(int, int);
-  int poly_gather(int);
+  int poly_gather(int, int);
   int poly_gather_mix(int, int, double);
   void poly_eval(int, int, double **, int, double (*)[NBLOCK]);
   void poly_velocities(int, int, double *, int);

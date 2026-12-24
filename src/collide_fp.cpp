@@ -1644,7 +1644,7 @@ void CollideFP::fp_velocities(int icell, int np, double *vold, double *es,
   rng->gaussian(np,wy);
   rng->gaussian(np,wz);
 
-  if (interp == POLY && poly_gather(icell)) {
+  if (interp == POLY && poly_gather(icell,internal)) {
     poly_velocities(icell,np,vold,internal);
     return;
   }
@@ -2433,6 +2433,37 @@ int CollideFP::poly_lookup(int icell, int *off)
 }
 
 /* ----------------------------------------------------------------------
+   apply the (M+1)x(M+1) weights W along one dimension of a stencil of N
+     cells with NQ values each, from IN to OUT
+   cells that differ only in this dimension are STRIDE apart
+------------------------------------------------------------------------- */
+
+template<int M>
+static void poly_line(int n, int stride, int nq, double (*w)[5],
+                      const double * __restrict in, double * __restrict out)
+{
+  int step = stride*nq;
+  for (int base = 0; base < n; base += (M+1)*stride)
+    for (int i = base; i < base+stride; i++) {
+      const double *v0 = &in[i*nq], *v1 = v0+step, *v2 = v1+step;
+      const double *v3 = (M == 4) ? v2+step : v0;
+      const double *v4 = (M == 4) ? v3+step : v0;
+      for (int k = 0; k <= M; k++) {
+        double *o = &out[i*nq+k*step];
+        double *wk = w[k];
+        double w0 = wk[0], w1 = wk[1], w2 = wk[2];
+        if (M == 4) {
+          double w3 = wk[3], w4 = wk[4];
+          for (int q = 0; q < nq; q++)
+            o[q] = w0*v0[q] + w1*v1[q] + w2*v2[q] + w3*v3[q] + w4*v4[q];
+        } else
+          for (int q = 0; q < nq; q++)
+            o[q] = w0*v0[q] + w1*v1[q] + w2*v2[q];
+      }
+    }
+}
+
+/* ----------------------------------------------------------------------
    coefficients polyc of the polynomials of the NQ cell values in polyval of
      cell Icell: sum_k polyc[q][k] xi^kx eta^ky zeta^kz, k with kx fastest,
      from the values at its stencil cells, which the weights of
@@ -2452,20 +2483,10 @@ void CollideFP::poly_transform(int icell, int nq)
     if (!ord[d]) continue;
     double (*w)[5] = pwt[ord[d] == 4][stenwin[icell][d]];
     if (d == 1 && domain->axisymmetric) w = (double (*)[5]) pwr[icell];
-    int m = nd[d];
-    for (int i = 0; i < n; i++) {
-      int k = (i/stride) % m;
-      double *o = &out[i*nq];
-      double *v = &in[(i-k*stride)*nq];
-      for (int q = 0; q < nq; q++) o[q] = w[k][0]*v[q];
-      for (int r = 1; r < m; r++) {
-        double wr = w[k][r];
-        double *vr = &v[r*stride*nq];
-        for (int q = 0; q < nq; q++) o[q] += wr*vr[q];
-      }
-    }
+    if (ord[d] == 4) poly_line<4>(n,stride,nq,w,in,out);
+    else poly_line<2>(n,stride,nq,w,in,out);
     double *tmp = in; in = out; out = tmp;
-    stride *= m;
+    stride *= nd[d];
   }
 
   for (int i = 0; i < n; i++)
@@ -2476,23 +2497,25 @@ void CollideFP::poly_transform(int icell, int nq)
    copy the cell values of the stencil of cell Icell to polyval, cell by
      cell, with the target level q/(1-q) in place of q_vib, and transform
      them with poly_transform()
+   without INTERNAL energies only the values up to C_KTROT
    return 0 for no reconstruction, else 1
 ------------------------------------------------------------------------- */
 
-int CollideFP::poly_gather(int icell)
+int CollideFP::poly_gather(int icell, int internal)
 {
   int *ord = stenord[icell];
   if (!ord[0] && !ord[1] && !ord[2]) return 0;
 
   int n = (ord[0]+1)*(ord[1]+1)*(ord[2]+1);
+  int nq = internal ? NPOLY : C_KTROT;
   int *st = sten[icell];
   for (int k = 0; k < n; k++) {
     double *c = coef[st[k]];
-    double *val = &polyval[k*NPOLY];
-    for (int q = 0; q < NPOLY; q++) val[q] = c[q];
-    val[C_QVIB] = c[C_QVIB]/(1.0-c[C_QVIB]);
+    double *val = &polyval[k*nq];
+    for (int q = 0; q < nq; q++) val[q] = c[q];
+    if (internal) val[C_QVIB] = c[C_QVIB]/(1.0-c[C_QVIB]);
   }
-  poly_transform(icell,NPOLY);
+  poly_transform(icell,nq);
   return 1;
 }
 
