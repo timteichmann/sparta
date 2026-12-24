@@ -72,3 +72,35 @@ double RanXoshiro::outside(int i, double x)
     if (x < edge[i+1]) return x;
   }
 }
+
+/* ----------------------------------------------------------------------
+   N Gaussian numbers in X, the same as from N calls of gaussian()
+   faster, since the state stays in local variables
+------------------------------------------------------------------------- */
+
+void RanXoshiro::gaussian(int n, double *x)
+{
+  uint64_t s0 = s[0], s1 = s[1], s2 = s[2], s3 = s[3];
+
+  for (int k = 0; k < n; k++) {
+    uint64_t u = rotl(s0+s3,23) + s0;
+    uint64_t t = s1 << 17;
+    s2 ^= s0;
+    s3 ^= s1;
+    s1 ^= s2;
+    s0 ^= s3;
+    s2 ^= t;
+    s3 = rotl(s3,45);
+
+    int i = static_cast<int> (u & 255);
+    double y = static_cast<double> (static_cast<int64_t> (u >> 11)) * width[i];
+    if (y >= edge[i+1]) {
+      s[0] = s0; s[1] = s1; s[2] = s2; s[3] = s3;
+      y = outside(i,y);
+      s0 = s[0]; s1 = s[1]; s2 = s[2]; s3 = s[3];
+    }
+    x[k] = flip(y,u);
+  }
+
+  s[0] = s0; s[1] = s1; s[2] = s2; s[3] = s3;
+}

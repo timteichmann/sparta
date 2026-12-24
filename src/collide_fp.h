@@ -99,8 +99,18 @@ class CollideFP : public CollideVSS {
   int npmax_fp;         // allocated length of per-particle scratch
   double *erot_old,*evib_old;
   int *lev_old;
-  double **noise;       // noise of the velocities, scheme USP
   int *fplist;          // particle indices of an FP cell
+  enum{NPARRAY=17};
+  double *pblock;       // the following arrays
+  double *pv[3];        // velocities, one array per component
+  double *pw[3];        // their noise
+  double *erot_new;     // rotational energies after the update
+  int *lev_new;         // vibrational levels after it
+  double *gran;         // Gaussian random numbers
+  double *pd[3];        // drift part of the new velocities, mixture model
+  double *pint[6];      // coefficients of the internal modes per particle,
+                        //   k T_rot^rel, q_vib, a and b of rotation, b^2 and
+                        //   relaxation time of vibration
 
   // mixture model, used when the collision mixture has several species
 
@@ -145,8 +155,7 @@ class CollideFP : public CollideVSS {
     double gd[3];               // drift of usp_drift()
     double estr;                // energy of em per particle
     double pth[6];              // <C~_i C~_j> after the step
-    double sv[3],sw[3];         // sums over the decayed velocities and
-    double svv,svw,sww;         //   the noise, and of their products
+    double frot;                // scaling of the rotational energies
     double taurot,tauvib;       // internal relaxation times
     double crot,cvib;           // internal heat capacities
     double trot,tvib;           // internal temperatures
@@ -232,6 +241,21 @@ class CollideFP : public CollideVSS {
 
   int nmix;                     // # of species in the collision mixture
   MixSpecies *msp;              // per mixture species, current cell
+
+  struct MixPair {              // constants of a pair of species a,b
+    double omega,tref;          // VSS parameters
+    double nuref;               // collision rate per ndens_b at tref
+    double pmu;                 // k / (2 viscosity) at tref
+    double mt,muf,mufba;        // m_b/m_a, m_b/(m_a+m_b), m_a/(m_a+m_b)
+    double mr1;                 // m_a/m_b - 1
+    double fric,kheat;          // factors of the production terms, see
+    double texch,tdmat;         //   mix_production()
+    double s0,sa,sd;
+    double h0,hb,hu;
+    double dha,dhb,dua,dub;
+    double dq,cqh,cqu;
+  };
+  MixPair **mixpair;
   double **nupair;              // collision frequencies nu(ab)
   double **fric;                // friction coefficients of P(C^_i)
   double **texch;               // temperature exchange coefficients
@@ -242,18 +266,18 @@ class CollideFP : public CollideVSS {
   double *fricmat,*fricwork;    // implicit friction matrix and copy
   double *fricrhs,*fricsol;     // its right-hand side and solution
   double *ustep,*tstep;         // step matrices of u^ and T^
-  double *fricsol2,*stressrhs;  // 2nd solution, right-hand sides of the
-                                //   stresses
+  double *multirhs;             // several right-hand sides, then solutions
   double vmix[3];               // mixture velocity of the cell
   double tmix;                  // mixture T^_tr of the cell
 
+  void mix_init();
   void mix_sort(int, int);
   void mix_moments(int, int, double *);
   void mix_coeffs(int);
   void mix_pack(int);
-  void mix_step(int, int);
+  void mix_step(int);
   void mix_restore(int);
-  void mix_update(int, int);
+  void mix_update(int);
   void mix_production(int);
   void mix_coeffs_es(MixSpecies &);
   void mix_coeffs_usp(MixSpecies &);
@@ -268,10 +292,13 @@ class CollideFP : public CollideVSS {
               double &, double *);
   void usp_drift(MixSpecies &, double, double, double *);
   void mix_nonlinear(MixSpecies &);
-  void mix_advance(int, int, double *);
-  void mix_correct(int, double *);
+  void mix_sums(int, int, double *);
+  void mix_advance(int, double *);
+  void mix_drift(double *, double *, double *);
+  void poly_velocities_mix(int, MixSpecies &, double *, double &);
+  void mix_correct(double *);
   void mix_correct_usp();
-  void step_matrix(double **, double, double *, double *);
+  void explicit_part(double **, double, int, double *);
   int solve_multi(int, int, double *, double *);
   int solve_linear(int, double *, double *, double *);
 
@@ -363,16 +390,20 @@ class CollideFP : public CollideVSS {
                         //   cells, x fastest
   int **stenwin;        // per owned cell and dimension: first offset
                         //   of the stencil in cell sizes plus its order,
-                        //   the window index of pw
+                        //   the window index of pwt
   int **stenord;        // per owned cell and dimension: order of the
                         //   reconstruction, 0 for none (constant)
-  double pw[2][5][5][5];  // weights of order 2 (0) and 4 (1):
-                          //   w_r(xi) = sum_k pw[.][m][k][r] xi^k for the
+  double pwt[2][5][5][5]; // weights of order 2 (0) and 4 (1):
+                          //   w_r(xi) = sum_k pwt[.][m][k][r] xi^k for the
                           //   window starting at offset m - order
-  double polyval[125*12];  // values of the stencil cells of the current
-                        //   cell, NPOLY per cell
+  enum{NPOLYMAX=14};    // most values reconstructed
+  enum{NBLOCK=32};      // # of particles treated at once
+  double polyval[125*NPOLYMAX];  // values of the stencil cells of the current
+                        //   cell, cell by cell
+  double polywork[125*NPOLYMAX];
+  double polyc[NPOLYMAX][125];   // coefficients of their polynomials
   double **pwr;         // per owned cell of an axisymmetric model: the
-                        //   radial weights pw of its stencil in y
+                        //   radial weights pwt of its stencil in y
 
   void grow_fp_percell(int);
   void grow_fp_perparticle(int);
@@ -396,11 +427,10 @@ class CollideFP : public CollideVSS {
     double prandtl;             // Eucken Prandtl number
     double taurot,tauvib;       // internal relaxation times
     double pi[6];               // Pi_ij = <C_i C_j>, xx,yy,zz,xy,xz,yz
-    double lmax;                // largest eigenvalue of Pi_ij
   };
 
-  int cell_moments(int, int, double *, int &);
-  double rot_step(double, int, double, double, double);
+  int cell_gather(int, int);
+  void cell_moments(int, int, double *);
   void cell_coeffs(int, double *, double *);
   void cell_props(int, double *, CellProps &);
   void coeffs_fpm(CellProps &, double *, double *);
@@ -412,6 +442,12 @@ class CollideFP : public CollideVSS {
   double decay_factor(double, double, double, double);
   int limit_exchange(double, double &, double &);
   void fp_update_cell(int, int);
+  void fp_velocities(int, int, double *, double *, int);
+  void fp_internal(int, int, int, int, int, double, double, double, double,
+                   double, double);
+  void fp_sums(int, double **, double **, double *, double *,
+               double &, double &, double &);
+  int fix_quanta(int, int *, int, int);
   int target_cell(int, double *);
   void ghost_exchange();
   void poly_init();
@@ -419,10 +455,11 @@ class CollideFP : public CollideVSS {
   void poly_stencils();
   int poly_build(int, int);
   int poly_lookup(int, int *);
-  int poly_weights(int, double *, double *);
+  void poly_transform(int, int);
   int poly_gather(int);
-  void poly_eval(int, double *, int, double *);
-  int poly_eval_mix(int, int, double *, double, double *);
+  int poly_gather_mix(int, int, double);
+  void poly_eval(int, int, double **, int, double (*)[NBLOCK]);
+  void poly_velocities(int, int, double *, int);
   double qvib_from_level(double);
 
   double evib_level(double, double);

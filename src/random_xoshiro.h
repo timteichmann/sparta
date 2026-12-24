@@ -17,6 +17,7 @@
 
 #include "math.h"
 #include "stdint.h"
+#include "string.h"
 
 namespace SPARTA_NS {
 
@@ -41,10 +42,12 @@ class RanXoshiro {
   double gaussian() {
     uint64_t u = next();
     int i = static_cast<int> (u & 255);
-    double x = static_cast<double> (u >> 11) * width[i];
+    double x = static_cast<double> (static_cast<int64_t> (u >> 11)) * width[i];
     if (x >= edge[i+1]) x = outside(i,x);
-    return (u & 256) ? -x : x;
+    return flip(x,u);
   }
+
+  void gaussian(int, double *);
 
  private:
   static constexpr double TWOM53 = 1.0/9007199254740992.0;   // 2^-53
@@ -66,6 +69,17 @@ class RanXoshiro {
     s[2] ^= t;
     s[3] = rotl(s[3],45);
     return r;
+  }
+
+  // X >= 0 with the sign given by bit 8 of U, without a branch, which could
+  //   not be predicted
+
+  static double flip(double x, uint64_t u) {
+    uint64_t b;
+    memcpy(&b,&x,sizeof(double));
+    b |= (u & 256) << 55;
+    memcpy(&x,&b,sizeof(double));
+    return x;
   }
 
   double outside(int, double);
