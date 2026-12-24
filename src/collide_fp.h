@@ -142,6 +142,7 @@ class CollideFP : public CollideVSS {
                                 //   hred
     double uran[3];             // random parts over the step, scheme usp:
     double eran;                //   of unew, the translational energy of
+    double rotvar,levvar;       // variances of rotran, levran
     double rotran,levran;       //   all particles, and per particle the
                                 //   rotational energy and level
     double dmv,muv;             // parts of the third moment carried by vmix
@@ -229,7 +230,7 @@ class CollideFP : public CollideVSS {
                                 //   for interp poly
        MS_N=MS_LAM+6};
   enum{MT_EROT,MT_LEV,          // expected rotational energy and level
-       MT_LEVRAN,               // random part of the level
+       MT_LEVRAN,MT_LEVVAR,     // random part of the level, its variance
        MT_ERAN,                 // random part of the translational energy
        MT_URAN,                 // random part of unew, 3 entries
        MT_EM=MT_URAN+3,         // random strain and map, 9 entries
@@ -434,6 +435,7 @@ class CollideFP : public CollideVSS {
     double tsafe;               // T_tr, at least SMALL
     double teq;                 // temperature of the internal modes in
                                 //   equilibrium with T_tr, scheme USP
+    double sexch;               // the exchange rate varies as T_tr^sexch
     double etr,erot,evib;       // mean energies per particle
     double erot_eq,evib_eq;     // their equilibrium values at teq
     double mu_p;                // VSS viscosity / pressure
@@ -450,10 +452,11 @@ class CollideFP : public CollideVSS {
   void coeffs_fpm(CellProps &, double *, double *);
   void exchange_noise(double, double, double, double, double, double, double,
                       double, double, double, double *);
-  double vib_shift(double, double, double);
+  double vib_level_cell(double, double, double);
   void random_strain(double, double, double, double *, double *);
   double strain_decay(double, double, double, double, double &);
   double decay_factor(double, double, double, double);
+  double positive_random(double, double, double);
   int limit_exchange(double, double &, double &);
   void fp_update_cell(int, int);
   void fp_velocities(int, int, double *, double *, int);

@@ -778,6 +778,7 @@ void CollideFP::cell_props(int isp, double *mom, CellProps &cp)
   cp.rt = rt;
   cp.ttr = ttr;
   cp.teq = teq;
+  cp.sexch = 1.0 - pp.omega;
   cp.trot = trot;
   cp.tvib = tvib;
   cp.tsafe = tsafe;
@@ -938,17 +939,25 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
     double cvvib = 0.0;
     double wr = xirot ? MIN(dt/(dt+2.0*taurot),0.5) : 0.0;
     double wv = vibflag ? MIN(dt/(dt+2.0*tauvib),0.5) : 0.0;
+
+    // for few particles, the equilibrium is that of vib_level_cell(), of the
+    //   temperature teqv, and T_vib is shifted by the difference
+
     if (vibflag) {
+      double lev_eq =
+        vib_level_cell(teq,thetav,1.5*(np-1.0) + cp.sexch);
+      double teqv = tvib_from_level(lev_eq,thetav);
+      evib_eq = lev_eq*boltz*thetav;
       double evt = evib - wv/(1.0-wv)*(evib_eq - evib);
       evt = MAX(evt,0.0);
       double tvt = tvib_from_level(evt/(boltz*thetav),thetav);
-      double tsafe = MAX(teq,SMALL);
-      if (fabs(teq - tvt) > SMALL*tsafe)
-        cvvib = (evib_eq - evt) / (teq - tvt);
+      double tsafe = MAX(teqv,SMALL);
+      if (fabs(teqv - tvt) > SMALL*tsafe)
+        cvvib = (evib_eq - evt) / (teqv - tvt);
       else cvvib = cv_vib(tsafe,thetav);
       if (cvvib < 0.0) cvvib = cv_vib(tsafe,thetav);
+      tvib += teq - teqv;
     }
-    if (vibflag) tvib += vib_shift(teq,thetav,3.0*(np-1.0));
     double ssum = cvtr + wr*cvrot + wv*cvvib;
     double gtr_rot = 2.0*wr*cvtr*cvrot/ssum;
     double gtr_vib = 2.0*wv*cvtr*cvvib/ssum;
@@ -1134,23 +1143,45 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
 }
 
 /* ----------------------------------------------------------------------
-   temperature by which that of a vibrational mode is raised in the exchange
-     with a mode of temperature T that fluctuates with D degrees of freedom,
-     variance 2 T^2 / D, scheme usp
-   the mean level l(T) at a fluctuating T differs from that at the mean T
-     by T^2 l'' / D, which would give the mode too much energy for few
-     particles, since l(T) is convex, most for T well below THETAV
-   returns T - T_v, l(T_v) = l / (1 + T^2 l'' / (D l)); SPARTA's own
+   mean vibrational level toward which a mode relaxes in a cell of the
+     translational energy E = H k T, scheme usp
+   E fluctuates with the Gamma distribution of shape 3 (N-1)/2, weighted
+     with the exchange rate, which varies as T^s, that of the shape
+     H = 3 (N-1)/2 + s
+   l(T) of evib_level() is convex, so that its mean over the cells is larger
+     than l at the mean temperature, by a factor for few particles and T
+     well below THETAV
+   since the mean of (1 - e/E)^(H-1) for E > e, else 0, is exp(-e/kT0) for
+     the mean energy H k T0, the sum of these terms for e = 1,2,... quanta
+     has exactly the mean l(T0); SPARTA's own
+   for T > 2 THETAV, where l(T) is almost linear, l / (1 + T^2 l'' / (2 H l))
+     replaces the sum, which has many terms there
 ------------------------------------------------------------------------- */
 
-double CollideFP::vib_shift(double t, double thetav, double d)
+double CollideFP::vib_level_cell(double t, double thetav, double h)
 {
   if (t <= 0.0) return 0.0;
   double x = thetav/t;
-  if (x > 100.0) return 0.0;
-  double lev = 1.0/expm1(x);
-  double curv = x*(1.0+lev)*(x*(1.0+2.0*lev) - 2.0);     // T^2 l'' / l
-  return t - tvib_from_level(lev/MAX(1.0+curv/d,0.5),thetav);
+  if (x >= h) return 0.0;
+  if (x < 0.5) {
+    double lev = 1.0/expm1(x);
+    double curv = x*(1.0+lev)*(x*(1.0+2.0*lev) - 2.0);     // T^2 l'' / l
+    return lev/MAX(1.0+0.5*curv/h,0.5);
+  }
+
+  // once the terms are small, the rest is that of a geometric series
+
+  double sum = 0.0, last = 0.0;
+  for (int k = 1; k*x < h; k++) {
+    double term = exp((h-1.0)*log1p(-k*x/h));
+    sum += term;
+    if (term < 1.0e-3*sum) {
+      sum += term*term/(last-term);
+      break;
+    }
+    last = term;
+  }
+  return sum;
 }
 
 /* ----------------------------------------------------------------------
@@ -1362,6 +1393,25 @@ double CollideFP::decay_factor(double aq, double ka, double kb, double astart)
 }
 
 /* ----------------------------------------------------------------------
+   MEAN plus the Gaussian deviation DEV of variance VAR, for an energy that
+     must not be negative
+   a mode with little energy, as vibration at a low temperature, has a
+     deviation larger than its mean, and cutting it off at zero would heat
+     the mode: a lognormal variable of the same mean and variance, a
+     function of the same DEV, replaces the sum then
+   SPARTA's own
+------------------------------------------------------------------------- */
+
+double CollideFP::positive_random(double mean, double dev, double var)
+{
+  if (var <= 0.0) return mean;
+  if (mean <= 0.0) return 0.0;
+  if (var < 0.0625*mean*mean && mean+dev >= 0.0) return mean+dev;
+  double s2 = log1p(var/(mean*mean));
+  return mean*exp(dev*sqrt(s2/var) - 0.5*s2);
+}
+
+/* ----------------------------------------------------------------------
    limit the energy DEROT + DEVIB that the internal modes take from the
      translational mode over a step to ETMAX, for which e_tr(T^rel) >= 0
    only the gains are scaled, by a common factor, a loss of the other mode
@@ -1434,7 +1484,7 @@ void CollideFP::fp_update_cell(int icell, int np)
   if (c[C_NOISE] > 0.0 || c[C_NOISE+2] > 0.0) {
     double g0 = rng->gaussian();
     double g1 = rng->gaussian();
-    erotexp = MAX(erotexp + c[C_NOISE]*g0,0.0);
+    erotexp = positive_random(erotexp,c[C_NOISE]*g0,c[C_NOISE]*c[C_NOISE]);
 
     // the rounding to whole quanta below adds a variance of f (1-f) quanta
     //   for a fractional part f, which is taken from the random part
@@ -1445,8 +1495,9 @@ void CollideFP::fp_update_cell(int icell, int np)
       f -= floor(f);
       double fvar = f*(1.0-f)*kthetav*kthetav/(static_cast<double> (np)*np);
       if (evar > fvar)
-        evibexp += sqrt(1.0-fvar/evar)*(c[C_NOISE+1]*g0 + c[C_NOISE+2]*g1);
-      evibexp = MAX(evibexp,0.0);
+        evibexp = positive_random(evibexp,sqrt(1.0-fvar/evar) *
+                                  (c[C_NOISE+1]*g0 + c[C_NOISE+2]*g1),
+                                  evar-fvar);
     }
   }
 

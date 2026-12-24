@@ -563,6 +563,7 @@ void CollideFP::mix_pack(int icell)
     t[MT_LEV] = s.levexp;
     if (scheme == USP) {
       t[MT_LEVRAN] = s.levran;
+      t[MT_LEVVAR] = s.levvar;
       t[MT_ERAN] = s.eran;
       for (int i = 0; i < 3; i++) t[MT_URAN+i] = s.uran[i];
       for (int k = 0; k < 9; k++) t[MT_EM+k] = s.em[k];
@@ -588,6 +589,7 @@ void CollideFP::mix_restore(int icell)
     msp[a].levexp = t[MT_LEV];
     if (scheme != USP) continue;
     msp[a].levran = t[MT_LEVRAN];
+    msp[a].levvar = t[MT_LEVVAR];
     msp[a].eran = t[MT_ERAN];
     for (int i = 0; i < 3; i++) msp[a].uran[i] = t[MT_URAN+i];
   }
@@ -750,8 +752,8 @@ void CollideFP::mix_production(int icell)
     //   cell_props()
 
     double te = tsafe;
-    if (scheme == USP)
-      te /= 1.0 + 2.0*(1.0-params[s.isp][s.isp].omega)/(3.0*(ncell-1.0));
+    double shape = 1.5*(ncell-1.0) + 1.0-params[s.isp][s.isp].omega;
+    if (scheme == USP) te *= 1.5*(ncell-1.0)/shape;
     s.tdrive = te;
     if (s.xirot) {
       s.crot = 0.5*s.xirot*boltz;
@@ -760,16 +762,27 @@ void CollideFP::mix_production(int icell)
     }
     if (s.vibflag) {
       s.wv = MIN(dt/(dt + 2.0*s.tauvib),0.5);
-      double lev_eq = evib_level(te,s.thetav);
+      double lev_eq,tev;
+      if (scheme == USP) {
+        lev_eq = vib_level_cell(te,s.thetav,shape);
+        tev = tvib_from_level(lev_eq,s.thetav);
+      } else {
+        lev_eq = evib_level(te,s.thetav);
+        tev = te;
+      }
       double lt = s.lev - s.wv/(1.0-s.wv)*(lev_eq - s.lev);
       lt = MAX(lt,0.0);
       double tvt = tvib_from_level(lt,s.thetav);
-      if (fabs(te - tvt) > SMALL*te)
-        s.cvib = boltz*s.thetav*(lev_eq - lt)/(te - tvt);
-      else s.cvib = cv_vib(te,s.thetav);
-      if (s.cvib < 0.0) s.cvib = cv_vib(te,s.thetav);
+      double tevsafe = MAX(tev,SMALL);
+      if (fabs(tev - tvt) > SMALL*tevsafe)
+        s.cvib = boltz*s.thetav*(lev_eq - lt)/(tev - tvt);
+      else s.cvib = cv_vib(tevsafe,s.thetav);
+      if (s.cvib < 0.0) s.cvib = cv_vib(tevsafe,s.thetav);
+
+      // shifted by te - tev, so that the mode relaxes toward lev_eq
+
       s.tvib = tvib_from_level(s.lev,s.thetav);
-      if (scheme == USP) s.tvib += vib_shift(te,s.thetav,3.0*(ncell-1));
+      if (scheme == USP) s.tvib += te - tev;
     }
     ssum += 2.0*s.ndens*(s.wr*s.crot*(te - s.trot) +
                          s.wv*s.cvib*(te - s.tvib));
@@ -810,26 +823,30 @@ void CollideFP::mix_production(int icell)
   //   variance 2 k T^2 (c N / tau_m) dt is added to that of the mean rate
   //   c N / tau_m (T - T_m), cf. exchange_noise() for one species
   // w/(1-w) = dt/(2 tau_m); per particle of the species; SPARTA's own
+  // rotvar, levvar = variances of rotran, levran, with the part of srand
 
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
     s.eran = s.rotran = s.levran = 0.0;
+    s.rotvar = s.levvar = 0.0;
     for (int i = 0; i < 3; i++) s.uran[i] = 0.0;
   }
   if (scheme == USP) {
-    double srand = 0.0;
+    double srand = 0.0, svar = 0.0;
     for (int a = 0; a < nmix; a++) {
       MixSpecies &s = msp[a];
       if (s.np == 0) continue;
       if (s.wr > 0.0) {
-        s.rotran = 2.0*tsafe*sqrt(boltz*s.crot*s.hn*s.wr*(1.0-s.wr)) *
-          rng->gaussian();
+        s.rotvar = 4.0*tsafe*tsafe*boltz*s.crot*s.hn*s.wr*(1.0-s.wr);
+        s.rotran = sqrt(s.rotvar)*rng->gaussian();
         srand += s.np*s.rotran;
+        svar += s.np*s.np*s.rotvar;
       }
       if (s.wv > 0.0 && s.cvib > 0.0) {
-        s.levran = 2.0*tsafe*sqrt(boltz*s.cvib*s.hn*s.wv*(1.0-s.wv)) *
-          rng->gaussian();
+        s.levvar = 4.0*tsafe*tsafe*boltz*s.cvib*s.hn*s.wv*(1.0-s.wv);
+        s.levran = sqrt(s.levvar)*rng->gaussian();
         srand += s.np*s.levran;
+        svar += s.np*s.np*s.levvar;
       }
     }
     srand /= 1.0 + wsum/ctr;
@@ -838,10 +855,19 @@ void CollideFP::mix_production(int icell)
     for (int a = 0; a < nmix; a++) {
       MixSpecies &s = msp[a];
       if (s.np == 0) continue;
-      if (s.wr > 0.0) s.rotran -= s.wr*s.crot*srand*fn/ctr;
+      double share = fn/(ctr+wsum);
+      if (s.wr > 0.0) {
+        double f = s.wr*s.crot*share;
+        s.rotran -= s.wr*s.crot*srand*fn/ctr;
+        s.rotvar += f*f*svar - 2.0*f*s.np*s.rotvar;
+      }
       if (s.wv > 0.0 && s.cvib > 0.0) {
+        double f = s.wv*s.cvib*share;
+        double kthetav = boltz*s.thetav;
         s.levran -= s.wv*s.cvib*srand*fn/ctr;
-        s.levran /= boltz*s.thetav;
+        s.levran /= kthetav;
+        s.levvar += f*f*svar - 2.0*f*s.np*s.levvar;
+        s.levvar /= kthetav*kthetav;
       }
       s.eran = -srand*s.np/ncell;
     }
@@ -2027,7 +2053,7 @@ void CollideFP::mix_internal(MixSpecies &s, double a, double b2, double tau)
       erel = MAX(s.erot + de/b2,0.0);
     } else de = 0.0;
     s.ktrot = 2.0*erel/s.xirot;
-    s.erotexp = MAX(s.erot + de + s.rotran,0.0);
+    s.erotexp = positive_random(s.erot+de,s.rotran,s.rotvar);
   }
   s.qvib = 0.0;
   s.levexp = s.lev;
@@ -2355,11 +2381,16 @@ void CollideFP::mix_correct(double *eold)
   //   until its total level is the expected one, Kim and Jun (2025a)
   //   Eqs. (117)-(118)
 
-  double erotnew = 0.0, evibnew = 0.0;
+  // erandom = energy that vibration takes beyond that of its linear random
+  //   part, by the rounding to whole quanta and positive_random()
+
+  double erotnew = 0.0, evibnew = 0.0, erandom = 0.0;
+  int nptotal = 0;
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
     if (s.np == 0) continue;
     int m2 = s.first + s.np;
+    nptotal += s.np;
 
     s.frot = 1.0;
     if (s.xirot) {
@@ -2384,14 +2415,17 @@ void CollideFP::mix_correct(double *eold)
       double level = s.np*s.levexp;
       if (scheme == USP && s.levran != 0.0) {
         double f = level - floor(level);
-        double lr = s.np*s.levran;
-        double lvar = lr*lr;
-        if (lvar > f*(1.0-f)) level += lr*sqrt(1.0 - f*(1.0-f)/lvar);
-        level = MAX(level,0.0);
+        double fvar = f*(1.0-f);
+        double lvar = static_cast<double> (s.np)*s.np*s.levvar;
+        if (lvar > fvar)
+          level = positive_random(level,s.np*s.levran*sqrt(1.0-fvar/lvar),
+                                  lvar-fvar);
       }
       int itarget = static_cast<int> (level + rng->uniform());
       itotal = fix_quanta(s.np,&lev_new[s.first],itotal,itarget);
       evibnew += itotal*(boltz*s.thetav);
+      if (scheme == USP)
+        erandom += (itotal - s.np*(s.levexp+s.levran))*(boltz*s.thetav);
     } else
       for (int m = s.first; m < m2; m++) evibnew += evib_old[m];
   }
@@ -2418,9 +2452,11 @@ void CollideFP::mix_correct(double *eold)
   // scheme usp: mix_correct_usp() does this without a scaling of the
   //   decayed velocities
 
-  if (scheme == USP) mix_correct_usp();
-
-  else for (int a = 0; a < nmix; a++) {
+  if (scheme == USP) {
+    if (erandom != 0.0)
+      for (int a = 0; a < nmix; a++) msp[a].eran -= erandom*msp[a].np/nptotal;
+    mix_correct_usp();
+  } else for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
     if (s.np < 2) continue;
     int m2 = s.first + s.np;

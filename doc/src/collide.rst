@@ -562,6 +562,11 @@ corrects this:
   vibrational modes, and that of momentum and energy between species,
   have a random part, which restores the fluctuations of the energies
   and diffusion velocities in equilibrium.
+* The vibrational mode relaxes toward an energy whose mean over the
+  fluctuations of the temperature between cells is that of a harmonic
+  oscillator at the temperature of the gas.  The vibrational energy at
+  the temperature of the cell would be too large on average for few
+  particles, most at temperatures well below that of vibration.
 
 DSMC has no such errors.  The remaining ones are given below.  *Scheme
 first* is that of the papers, with viscosities that are too high by a
