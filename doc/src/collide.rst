@@ -529,8 +529,8 @@ changes.
 
 The *nmin* keyword sets the smallest number of particles in a cell for
 the Fokker-Planck model, which needs the moments of the particle
-velocities in the cell.  Cells with fewer particles use DSMC.  The
-default is 3.
+velocities in the cell.  Cells with fewer particles use DSMC.  *N* must
+be at least 2, the default is 3.
 
 The published models hold for many particles per cell.  For N particles,
 their shear stress and heat flux relax too slowly, by a fraction of the
@@ -544,7 +544,10 @@ corrects this:
 
 * The random increments of the velocities are made orthogonal to the
   thermal velocities, over the particles of the cell, and only the
-  increments are scaled to conserve the energy.
+  increments are scaled to conserve the energy.  The thermal velocities
+  only take the random part of the energy exchange with the internal
+  modes and between species, and for a mixture what the increments
+  cannot supply.
 * The decay factor and the diffusion tensor are those for which the shear
   stress and heat flux of the gas relax at the rates of its viscosity
   and heat conductivity for the N of the cell.
@@ -633,11 +636,11 @@ own values.  The cell values of other processors are communicated on
 every timestep for the ghost cells within *N* cell sizes of the cells
 a processor owns, which requires a :doc:`global gridcut <global>` of
 at least *N* cell sizes or the default.  The treatment of missing
-cells inside the box, the lower order, the stencils rebuilt on every
-timestep, the internal modes, the positivity, mixtures and
-axisymmetric models are specific to SPARTA.  `(Kim24c) <#Kim24c>`_
-find *N* = 2 more accurate than 4 in a lid-driven cavity, because of
-the stencils at the walls.
+cells inside the box, the lower order, stencils that follow changes of
+the grid and of the cells that use the model, the internal modes, the
+positivity, mixtures and axisymmetric models are specific to SPARTA.
+`(Kim24c) <#Kim24c>`_ find *N* = 2 more accurate than 4 in a lid-driven
+cavity, because of the stencils at the walls.
 
 The *prandtl* keyword sets the Prandtl number of a species, and with it
 the heat conductivity, which `(Kim24a) <#Kim24a>`_ takes from the Eucken
@@ -657,8 +660,10 @@ length scales of the flow are much larger than both.  The cost of DSMC
 grows with the number of collisions in a timestep, that of the
 Fokker-Planck model hardly does.  For argon with 100 particles per cell
 on one processor, an update costs as much as one of DSMC at a timestep
-of about 0.5 mean collision times without interpolation, 0.9 with
-*interp random*, 1.4 with *poly 2* and 2 with *poly 4*.
+of about 0.4 mean collision times without interpolation, 0.7 with
+*interp random* and *poly 2*, and 1.2 with *poly 4*.  With 10 to 20
+particles per cell, the coefficients of the cells take most of the time,
+and an update costs 2.5 to 1.5 times as much per particle.
 
 The figure and the tables compare both for heated Couette flow of argon
 between walls a distance L apart, at 273 K and 546 K and moving at 150
@@ -730,7 +735,7 @@ DSMC                        13     48     307    not run
 The profiles of density, velocity and temperature of all these runs have
 similar errors, 0.8 to 3%, against DSMC with fine cells or, for the upper
 two densities, the exact solution of the Euler equations.  The hybrid
-thus costs about 25% more than DSMC where that is cheaper, and as much as
+thus costs about 30% more than DSMC where that is cheaper, and as much as
 the Fokker-Planck model elsewhere.
 
 For a mixture of species with different masses, use *model esfpm+*.  For
@@ -758,7 +763,12 @@ is discrete or not tracked (:doc:`collide\_modify <collide_modify>`
 *vibrate discrete* or *no*); species with vibrational energy must
 have a single vibrational mode.
 The :doc:`compute fp/grid <compute_fp_grid>` command outputs which cells
-used the Fokker-Planck model and their switching criteria.
+used the Fokker-Planck model and their switching criteria.  There are no
+collisions of particles in these cells, so that the collision counts of
+the :doc:`statistical output <stats_style>` and the computes
+:doc:`gas/collision/grid <compute_gas_collision_grid>` and
+:doc:`gas/collision/tally <compute_gas_collision_tally>` only include
+those of the DSMC cells.
 
 Gas-phase chemistry with the *fp* style requires the :doc:`react tce
 <react>` style.  DSMC cells perform reactions in their collisions, as
