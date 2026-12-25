@@ -49,7 +49,7 @@ namespace SPARTA_NS {
 //   the model function (for scheme USP mix_coeffs_usp(), called after
 //     mix_stress_trap(), and for ESFPM+ after mix_heat_trap()) sets per
 //     species tau, chol, ktrot, qvib, erotexp, levexp, the internal decay
-//     factors arot, brot, b2vib and tauvupd, and nlflag, and chi and gam
+//     factors arot, brot, b2vib, and nlflag, and chi and gam
 //     if nlflag = 1, and for scheme USP alpha and b2, em, gd and estr,
 //     which mix_pack() stores
 // gas-phase reactions: chem_cell() performs those of an FP cell before
@@ -100,7 +100,7 @@ class CollideFP : public CollideVSS {
   double *erot_old,*evib_old;
   int *lev_old;
   int *fplist;          // particle indices of an FP cell
-  enum{NPARRAY=17};
+  enum{NPARRAY=16};
   double *pblock;       // the following arrays
   double *pv[3];        // velocities, one array per component
   double *pw[3];        // their noise
@@ -108,9 +108,9 @@ class CollideFP : public CollideVSS {
   int *lev_new;         // vibrational levels after it
   double *gran;         // Gaussian random numbers
   double *pd[3];        // drift part of the new velocities, mixture model
-  double *pint[6];      // coefficients of the internal modes per particle,
-                        //   k T_rot^rel, q_vib, a and b of rotation, b^2 and
-                        //   relaxation time of vibration
+  double *pint[5];      // coefficients of the internal modes per particle,
+                        //   k T_rot^rel, q_vib, a and b of rotation, b^2
+                        //   of vibration
 
   // mixture model, used when the collision mixture has several species
 
@@ -202,8 +202,7 @@ class CollideFP : public CollideVSS {
     double taui;                // relaxation time of the internal
                                 //   modes: tau before that lowering
     double arot,brot;           // decay factors a, b of rotation
-    double b2vib,tauvupd;       // b^2 and relaxation time of the
-                                //   vibrational update
+    double b2vib;               // b^2 of the vibrational update
     double chi[6],gam[3];       // nonlinear drift coefficients
   };
 
@@ -219,7 +218,7 @@ class CollideFP : public CollideVSS {
        MS_A,MS_B,               // decay factor a of C^ - u^, b = sqrt(1-a^2)
        MS_FN,                   // weight of the nonlinear drift
        MS_AROT,MS_BROT,         // a and b of rotation
-       MS_B2VIB,MS_TAUVIB,      // b^2 and relaxation time of vibration
+       MS_B2VIB,                // b^2 of vibration
        MS_CHOL,                 // Cholesky factor of tau D_ij, 6 entries
        MS_KTROT=MS_CHOL+6,      // k T~_rot
        MS_QVIB,                 // exp(-theta_vib / T~_vib)
@@ -282,7 +281,7 @@ class CollideFP : public CollideVSS {
   void mix_production(int);
   void mix_coeffs_es(MixSpecies &);
   void mix_coeffs_usp(MixSpecies &);
-  void mix_internal(MixSpecies &, double, double, double);
+  void mix_internal(MixSpecies &, double, double);
   double theta_trap(double **, double);
   void mix_stress_trap();
   void mix_heat_trap();
@@ -461,7 +460,7 @@ class CollideFP : public CollideVSS {
   void fp_update_cell(int, int);
   void fp_velocities(int, int, double *, double *, int);
   void fp_internal(int, int, int, int, int, double, double, double, double,
-                   double, double);
+                   double);
   void fp_sums(int, double **, double **, double *, double *,
                double &, double &, double &);
   int fix_quanta(int, int *, int, int);
@@ -485,8 +484,7 @@ class CollideFP : public CollideVSS {
   double evib_level(double, double);
   double tvib_from_level(double, double);
   double cv_vib(double, double);
-  int vib_ssa(int, double, double, double);
-  int vib_tauleap(int, double, double, double);
+  int vib_sample(int, double, double);
   int sample_binomial(int, double);
   int sample_negbinomial(int, double);
   int cholesky3(double *, double *);

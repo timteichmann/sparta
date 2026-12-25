@@ -81,7 +81,6 @@ enum{C_VX,C_VY,C_VZ,      // mean velocity
      C_A=NPOLY,           // decay factor of thermal velocity per step
      C_B,                 // sqrt(1 - C_A^2)
      C_L00,C_L10,C_L11,C_L20,C_L21,C_L22,  // Cholesky factor of Lambda
-     C_TAU,               // model relaxation time tau
      NGHOST,
      C_NOISE=NGHOST,      // Cholesky factor of the covariance of the random
                           //   part of the rotational and vibrational energy
@@ -110,6 +109,7 @@ enum{M_N,M_VX,M_VY,M_VZ,M_PXX,M_PYY,M_PZZ,M_PXY,M_PXZ,M_PYZ,
 #define NNBR 27         // neighbors of a cell in nbr, with itself
 #define NBR_UNKNOWN -1  // entry of nbr not yet looked up
 #define NBR_OTHER -2    // no cell of the same size
+#define QVIBMAX 0.999    // largest q_vib of an update, a level of 999
 #define NFIXED 10    // fixed-point iterations for nu at its bound
 #define NBISECT 40   // bisections after them if not converged
 
@@ -1135,7 +1135,6 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
     double lev = evib_rel/(boltz*thetav);
     c[C_QVIB] = lev/(1.0+lev);
   }
-  c[C_TAU] = tau;
   c[C_STRAIN] = strain;
   for (int k = 0; k < 3; k++) c[C_NOISE+k] = noise[k];
   c[C_EROT] = erot + derot;
@@ -1472,7 +1471,7 @@ void CollideFP::fp_update_cell(int icell, int np)
   double derot = 0.0, devib = 0.0;
   if (internal)
     fp_internal(0,np,xirot,vibflag,interp,c[C_KTROT],c[C_QVIB],c[C_A],c[C_B],
-                c[C_B]*c[C_B],c[C_TAU]);
+                c[C_B]*c[C_B]);
 
   // conservative correction, Kim and Jun (2024a) Sec. 4.4, with this cell's
   //   expected energies
@@ -1673,7 +1672,6 @@ void CollideFP::fp_velocities(int icell, int np, double *vold, double *es,
         pint[2][i] = a;
         pint[3][i] = b;
         pint[4][i] = b*b;
-        pint[5][i] = cj[C_TAU];
       }
     }
     return;
@@ -1716,7 +1714,6 @@ void CollideFP::fp_velocities(int icell, int np, double *vold, double *es,
       pint[2][i] = a;
       pint[3][i] = b;
       pint[4][i] = b*b;
-      pint[5][i] = c[C_TAU];
     }
 }
 
@@ -1803,7 +1800,6 @@ void CollideFP::poly_velocities(int icell, int np, double *vold, int internal)
         pint[2][m+i] = a;
         pint[3][m+i] = b;
         pint[4][m+i] = b*b;
-        pint[5][m+i] = c[C_TAU];
       }
   }
 }
@@ -1813,7 +1809,7 @@ void CollideFP::poly_velocities(int icell, int np, double *vold, int internal)
      particles from index FIRST on, from erot_old and lev_old
    coefficients: those of pint if PERPART = 1, else the temperature KTR of
      rotation in energy units, its decay factor A and noise factor B, q_vib
-     Q, relaxed fraction B2VIB and relaxation time TAU of vibration
+     Q and relaxed fraction B2VIB of vibration
    rotation: the energy is the sum of the squares of one Ornstein-Uhlenbeck
      variable per degree of freedom; its new distribution depends only on
      the old sum, so the first variable can start with all of the energy
@@ -1827,7 +1823,7 @@ void CollideFP::poly_velocities(int icell, int np, double *vold, int internal)
 
 void CollideFP::fp_internal(int first, int n, int xirot, int vibflag,
                             int perpart, double ktr, double q, double a,
-                            double b, double b2vib, double tau)
+                            double b, double b2vib)
 {
   if (xirot) {
     double *eold = &erot_old[first];
@@ -1862,21 +1858,15 @@ void CollideFP::fp_internal(int first, int n, int xirot, int vibflag,
     }
   }
 
-  // vibration, scheme first: Gillespie direct method with the rates of Kim and
-  //   Jun (2024a) Eqs. (19)-(21), Kim and Jun (2024a) Eq. (108)
-  // scheme usp: tau-leaping of Kim and Jun (2025b) Eq. (25) with the relaxed
-  //   fraction b^2 = 1 - alpha^2 of the step
+  // vibration, with the relaxed fraction b^2 of the step
 
   if (!vibflag) return;
-  double dt = update->dt;
   for (int m = first; m < first+n; m++) {
     if (perpart) {
       q = pint[1][m];
       b2vib = pint[4][m];
-      tau = pint[5][m];
     }
-    if (scheme == FIRST) lev_new[m] = vib_ssa(lev_old[m],q,tau,dt);
-    else lev_new[m] = vib_tauleap(lev_old[m],q,b2vib,tau);
+    lev_new[m] = vib_sample(lev_old[m],q,b2vib);
   }
 }
 
@@ -2711,63 +2701,31 @@ double CollideFP::cv_vib(double t, double thetav)
 }
 
 /* ----------------------------------------------------------------------
-   vibrational level after time T of the harmonic-oscillator master
-     equation of Kim and Jun (2024a) Eqs. (19)-(21), from level Lev, with
-     q = exp(-theta_v/T^rel) and relaxation time Tau,
-     by the Gillespie direct method, Kim and Jun (2024a) Eq. (108)
-   transitions n -> n+1 at rate (n+1) w q, n -> n-1 at rate n w,
-     w = 2 / (tau (1-q)), so the mean level relaxes as exp(-2t/tau)
-   the number of transitions grows with t/tau; once exp(-2t/tau) < SMALL,
-     the level is sampled from its equilibrium distribution
-     P(n) = (1-q) q^n instead, as for a fully relaxed step of the
-     scheme of Kim and Jun (2025b)
+   new vibrational level from level LEV after a step that relaxes the mean
+     level by the fraction B2 toward that of the ratio Q = exp(-theta_v/T^rel)
+   sampled from the exact solution of the harmonic-oscillator master
+     equation of Kim and Jun (2024a) Eqs. (19)-(21), with transitions
+     n -> n+1 at the rate (n+1) w Q and n -> n-1 at the rate n w, over the
+     time t with exp(-w (1-Q) t) = 1 - B2
+   each quantum survives with the probability 1 - u, u = B2/(1-Q (1-B2)), and
+     the K survivors and the ground state each lead to a geometric number
+     of new quanta of the ratio Q u, for B2 = 1 the distribution
+     P(n) = (1-Q) Q^n of equilibrium
+   Kim and Jun (2024a) Eq. (108) simulates the transitions one by one, whose
+     number grows with the step and as the square of the level, and Kim
+     and Jun (2025b) Eq. (25) uses tau-leaping, whose probability of a
+     downward transition exceeds 1 for large steps; SPARTA's own
+   Q is limited to QVIBMAX, which only an extrapolated or strongly relaxed
+     cell value exceeds; the correction of the cell sets the energy
 ------------------------------------------------------------------------- */
 
-int CollideFP::vib_ssa(int lev, double q, double tau, double t)
+int CollideFP::vib_sample(int lev, double q, double b2)
 {
-  if (2.0*t > -log(SMALL)*tau)
-    return (q > 0.0) ? sample_negbinomial(1,1.0-q) : 0;
-
-  double w10 = 2.0/(tau*(1.0-q));
-  double time = 0.0;
-  while (1) {
-    double rup = (lev+1)*w10*q;
-    double rdn = lev*w10;
-    double rtot = rup + rdn;
-    if (rtot <= 0.0) break;
-    time -= log(1.0-rng->uniform())/rtot;
-    if (time > t) break;
-    if (rng->uniform()*rtot < rup) lev++;
-    else lev--;
-  }
-  return lev;
-}
-
-/* ----------------------------------------------------------------------
-   new vibrational level from level LEV with equilibrium ratio Q over a
-     step that relaxes the mean by the fraction B2, TAU the relaxation
-     time of the master equation
-   tau-leaping of Kim and Jun (2025b) Eq. (25): negative binomial
-     excitations, binomial de-excitations, both with the fraction B2
-   its de-excitation probability B2/(1-Q) exceeds 1 for large steps,
-     which Kim and Jun (2025b) does not cover; there the master equation
-     of Kim and Jun (2024a) Eqs. (19)-(21) is solved exactly by Kim and
-     Jun (2024a) Eq. (108) over the time t whose mean relaxation
-     1 - exp(-2t/TAU) equals B2, and for B2 = 1 the level is sampled
-     from its equilibrium distribution P(n) = (1-Q) Q^n
-------------------------------------------------------------------------- */
-
-int CollideFP::vib_tauleap(int lev, double q, double b2, double tau)
-{
-  if (b2 < 1.0-q) {
-    double pup = 1.0/(1.0 + q/(1.0-q)*b2);
-    double pdn = b2/(1.0-q);
-    int nup = (q > 0.0) ? sample_negbinomial(lev+1,pup) : 0;
-    int ndn = sample_binomial(lev,pdn);
-    return lev + nup - ndn;
-  }
-  if (b2 < 1.0-SMALL) return vib_ssa(lev,q,tau,-0.5*tau*log1p(-b2));
-  return (q > 0.0) ? sample_negbinomial(1,1.0-q) : 0;
+  if (b2 <= 0.0) return lev;
+  q = MIN(q,QVIBMAX);
+  double u = b2/(1.0 - q*(1.0-b2));
+  int k = lev ? sample_binomial(lev,1.0-u) : 0;
+  return (q > 0.0) ? k + sample_negbinomial(k+1,q*u) : k;
 }
 
 /* ----------------------------------------------------------------------
@@ -2785,17 +2743,16 @@ int CollideFP::sample_binomial(int n, double p)
 }
 
 /* ----------------------------------------------------------------------
-   number of failures before R successes of probability P,
-     as a sum of R geometric variates
+   sum of R geometric variates of the ratio X, P(k) = (1-X) X^k
 ------------------------------------------------------------------------- */
 
-int CollideFP::sample_negbinomial(int r, double p)
+int CollideFP::sample_negbinomial(int r, double x)
 {
-  if (p >= 1.0) return 0;
-  double lq = log1p(-p);
   int k = 0;
-  for (int i = 0; i < r; i++)
-    k += static_cast<int> (floor(log(1.0-rng->uniform())/lq));
+  for (int i = 0; i < r; i++) {
+    double u = 1.0-rng->uniform();
+    if (u < x) k += static_cast<int> (log(u)/log(x));
+  }
   return k;
 }
 
@@ -2909,5 +2866,5 @@ void CollideFP::grow_fp_perparticle(int n)
   erot_new = next; next += npmax_fp;
   gran = next; next += npmax_fp;
   for (int d = 0; d < 3; d++, next += npmax_fp) pd[d] = next;
-  for (int m = 0; m < 6; m++, next += npmax_fp) pint[m] = next;
+  for (int m = 0; m < 5; m++, next += npmax_fp) pint[m] = next;
 }

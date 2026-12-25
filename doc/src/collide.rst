@@ -267,14 +267,16 @@ The rotational energy of a particle is sampled from the exact
 distribution of its process after the timestep, which is specific to
 SPARTA: the Milstein scheme of `(Kim24a) <#Kim24a>`_, `(Kim25a)
 <#Kim25a>`_ and `(Kim25b) <#Kim25b>`_ gives the same mean energy, but too
-few particles of high rotational energy.
+few particles of high rotational energy.  The vibrational levels are
+likewise sampled from the exact solution of the master equation of the
+harmonic oscillator, which `(Kim24a) <#Kim24a>`_ solves with the algorithm of
+Gillespie and `(Kim25b) <#Kim25b>`_ by tau-leaping.
 
 The *scheme* keyword selects the time integration.  For *usp*, which is
 the default, the unified stochastic particle scheme of `(Kim25b)
 <#Kim25b>`_ is used, which is second-order accurate in time, so that the
 viscosity, heat conductivity and relaxation rates do not depend on the
-timestep, and the vibrational levels are advanced by tau-leaping.
-For timesteps above twice the rotational or vibrational relaxation
+timestep.  For timesteps above twice the rotational or vibrational relaxation
 time, the energy exchange of that mode is that of a timestep of twice
 the relaxation time, so that the mode ends a timestep past
 equilibrium by at most a quarter of its distance from it for the
@@ -286,21 +288,13 @@ the translation relaxes more slowly than at the Landau-Teller rate.  If
 colder modes take up more energy than that fraction, the fraction is
 raised, and the relaxation of the shear stress is unchanged as far as
 this fraction allows.
-For timesteps at which the tau-leaping probability of a downward jump
-would exceed 1, the vibrational levels follow the exact solution of the
-master equation over the same relaxation instead, or are sampled from
-its equilibrium for a fully relaxed step.
 For *first*, the first-order scheme of `(Kim24a) <#Kim24a>`_ is used,
 which integrates the model exactly with the cell values frozen over the
-timestep and advances the vibrational levels by the Gillespie
-algorithm, or samples them from their equilibrium distribution if the
-deviation of the mean vibrational energy from its equilibrium value
-decays by more than a factor 1e-12 over the timestep.  It is accurate
-only for timesteps well below the mean collision time, and meant for
-verification and for comparison with published results; use *usp* for
-everything else.  SPARTA prints a warning at the end of a run in which
-the timestep exceeded the mean collision time of a Fokker-Planck cell
-with *first*.
+timestep.  It is accurate only for timesteps well below the mean
+collision time, and meant for verification and for comparison with
+published results; use *usp* for everything else.  SPARTA prints a
+warning at the end of a run in which the timestep exceeded the mean
+collision time of a Fokker-Planck cell with *first*.
 
 If the collision mixture has several species, the mixture model of
 `(Kim25a) <#Kim25a>`_ is used instead of the FPM model.  The particles
@@ -384,8 +378,6 @@ is specific to SPARTA:
   stays positive definite.  The drift is limited to a size of 0.1 of the
   thermal speed.  A species with fewer than 4 particles in the cell or
   a decay factor of magnitude below 0.5 has none.
-* The vibrational levels are advanced by tau-leaping as for a single
-  species.
 * If the diffusion tensor is not positive definite, the decayed thermal
   velocities take the part of the shear stress change that it cannot give,
   by a linear map, and the drift above keeps the heat flux of the species

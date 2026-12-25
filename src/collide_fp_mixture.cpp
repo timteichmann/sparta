@@ -543,7 +543,6 @@ void CollideFP::mix_pack(int icell)
     b[MS_AROT] = s.arot;
     b[MS_BROT] = s.brot;
     b[MS_B2VIB] = s.b2vib;
-    b[MS_TAUVIB] = s.tauvupd;
     double *l = s.chol;
     for (int k = 0; k < 6; k++) b[MS_CHOL+k] = l[k];
     b[MS_LAM] = l[0]*l[0];
@@ -1226,7 +1225,7 @@ double CollideFP::theta_trap(double **rate, double dt)
      production terms and the exchange of mix_production()
    sets ttil, sigt, beta, tau, taui, lowflag, lam, chol, and through
      mix_internal() ktrot, erotexp, qvib, levexp, arot, brot, b2vib,
-     tauvupd, and nlflag = 0
+     and nlflag = 0
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_coeffs_es(MixSpecies &s)
@@ -1341,7 +1340,7 @@ void CollideFP::mix_coeffs_es(MixSpecies &s)
     s.chol[1] = s.chol[3] = s.chol[4] = 0.0;
   }
 
-  mix_internal(s,exp(-dt/s.taui),-expm1(-2.0*dt/s.taui),s.taui);
+  mix_internal(s,exp(-dt/s.taui),-expm1(-2.0*dt/s.taui));
   s.nlflag = 0;
 }
 
@@ -1526,7 +1525,7 @@ void CollideFP::mix_heat_trap()
      mix_stress_trap()
    sets alpha, b2, tau, taui, lam, chol, em, gd, estr, pth, and through
      mix_internal() ktrot, erotexp, qvib, levexp, arot, brot, b2vib,
-     tauvupd, and nlflag = 0
+     and nlflag = 0
    this extension of the USP scheme of Kim and Jun (2025b) Sec. 3.1 to the
      ESFPM mixture model of Kim and Jun (2025a) is SPARTA's own:
    - for N >> 1 the thermal velocity decays per step by alpha, Kim and Jun
@@ -1582,7 +1581,7 @@ void CollideFP::mix_coeffs_usp(MixSpecies &s)
     s.b2 = 1.0;
     s.tau = s.taui = r0;
     for (int k = 0; k < 6; k++) s.lam[k] = s.chol[k] = s.pth[k] = 0.0;
-    mix_internal(s,0.0,1.0,r0);
+    mix_internal(s,0.0,1.0);
     return;
   }
 
@@ -1706,7 +1705,7 @@ void CollideFP::mix_coeffs_usp(MixSpecies &s)
   s.b2 = 1.0 - a2;
   s.alpha = (aq < 0.0) ? -sqrt(a2) : sqrt(a2);
   s.tau = s.taui = r0;
-  mix_internal(s,s.alpha,s.b2,s.tau);
+  mix_internal(s,s.alpha,s.b2);
 
   // energy per particle of the random strain and map, second moments after
   //   the step
@@ -2009,27 +2008,22 @@ int CollideFP::usp_map(MixSpecies &s, double dtemp, double *ta, double *tb,
 
 /* ----------------------------------------------------------------------
    internal relaxation of species S over the step: k T~_rot, q_vib, the
-     decay factors arot, brot of rotation, b2vib and tauvupd of vibration,
+     decay factors arot, brot of rotation, b2vib of vibration,
      and the expected means erotexp, levexp from the exchange derot, dlev
-     of mix_production(), for an update with decay factor A, B2 = b^2 and
-     relaxation time TAU of the translational mode, for scheme first
-     those of taui
+     of mix_production(), for an update with decay factor A and B2 = b^2 of
+     the translational mode, for scheme first those of taui
 ------------------------------------------------------------------------- */
 
-void CollideFP::mix_internal(MixSpecies &s, double a, double b2, double tau)
+void CollideFP::mix_internal(MixSpecies &s, double a, double b2)
 {
-  double dt = update->dt;
-
   // internal relaxation temperatures e(T^rel) = e + de/b2, so that the
-  //   relaxation of the rotational and Gillespie updates over the step moves
+  //   relaxation of the rotational and vibrational updates over the step moves
   //   the mean by the exchange de of mix_production(), as Kim and Jun (2025b)
   //   Eqs. (23), (26) for one species
   // positivity: a mode that loses more than b2 e, for which e(T^rel) = 0,
   //   takes e(T^rel) = 0 and the larger b2 = -de/e that makes its change,
-  //   with the relaxation time tau = -2 dt / ln(1 - b2) of the
-  //   vibrational update, as the decay factor of mix_coeffs_usp(); the
-  //   positivity fix of Kim and Jun (2025a) Eq. (123) drops the exchange
-  //   instead, which keeps a mode whose relaxation is much faster than
+  //   as the decay factor of mix_coeffs_usp(); the positivity fix of Kim
+  //   and Jun (2025a) Eq. (123) drops the exchange instead, which keeps a mode whose relaxation is much faster than
   //   the translational one, as the rotation of a heavy species in a
   //   light gas, from releasing the energy of Q in mix_production();
   //   SPARTA's own choice; mix_correct() takes up a loss beyond e
@@ -2058,7 +2052,6 @@ void CollideFP::mix_internal(MixSpecies &s, double a, double b2, double tau)
   s.qvib = 0.0;
   s.levexp = s.lev;
   s.b2vib = b2;
-  s.tauvupd = tau;
   if (s.vibflag) {
     double dl = s.dlev, lrel = s.lev;
     if (s.lev > 0.0 && dl < -b2*s.lev) {
@@ -2066,7 +2059,6 @@ void CollideFP::mix_internal(MixSpecies &s, double a, double b2, double tau)
       dl = -b2v*s.lev;
       lrel = 0.0;
       s.b2vib = b2v;
-      s.tauvupd = -2.0*dt/log1p(-MIN(b2v,1.0-SMALL));
     } else if (b2 > SMALL) {
       dl = MAX(dl,-s.lev);
       lrel = MAX(s.lev + dl/b2,0.0);
@@ -2185,7 +2177,6 @@ void CollideFP::mix_advance(int icell, double *eold)
           pint[2][m] = bj[MS_AROT];
           pint[3][m] = bj[MS_BROT];
           pint[4][m] = bj[MS_B2VIB];
-          pint[5][m] = bj[MS_TAUVIB];
         }
       }
 
@@ -2266,14 +2257,13 @@ void CollideFP::mix_advance(int icell, double *eold)
         vz[i] = dz[i] + wz[i];
       }
 
-    // internal modes, the vibrational levels by Gillespie's direct method, Kim
-    //   and Jun (2025a) Sec. V.A with the rates of Kim and Jun (2025a)
-    //   Eqs. (69), (82), or the relaxation time of mix_internal() for a mode
-    //   at its limit, or for scheme usp the tau-leaping of a single species
+    // internal modes, the vibrational levels from the exact solution of the
+    //   master equation with the rates of Kim and Jun (2025a) Eqs. (69), (82),
+    //   or the relaxed fraction of mix_internal() for a mode at its limit
 
     if (internal)
       fp_internal(s.first,np,s.xirot,s.vibflag,perpart,b[MS_KTROT],b[MS_QVIB],
-                  b[MS_AROT],b[MS_BROT],b[MS_B2VIB],b[MS_TAUVIB]);
+                  b[MS_AROT],b[MS_BROT],b[MS_B2VIB]);
   }
 
   eold[0] = etrold;
@@ -2355,7 +2345,6 @@ void CollideFP::poly_velocities_mix(int icell, MixSpecies &s, double *b,
       pint[2][m+i] = b[MS_AROT];
       pint[3][m+i] = b[MS_BROT];
       pint[4][m+i] = b[MS_B2VIB];
-      pint[5][m+i] = b[MS_TAUVIB];
     }
   }
 }
