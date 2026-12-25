@@ -27,7 +27,7 @@ collide command
          file = filename that lists species with their VSS model parameters
 
 * zero or more keyword/value pairs may be appended
-* keyword = *relax* or (for style *fp* only) *scheme* or *model* or *hybrid* or *nmin* or *interp*
+* keyword = *relax* or (for style *fp* only) *scheme* or *model* or *hybrid* or *nmin* or *interp* or *prandtl*
 * for style *fp*, the *relax* keyword must come before the other keywords
   
   .. parsed-literal::
@@ -42,6 +42,7 @@ collide command
        nmin value = N = cells with fewer than N particles use DSMC
        interp value = no or random or poly N
          N = order of the polynomial reconstruction, 2 or 4
+       prandtl value = vss or eucken
 
 
 
@@ -251,7 +252,7 @@ model of `(Kim24a) <#Kim24a>`_.  Within a timestep each particle
 velocity follows an Ornstein-Uhlenbeck process towards the mean
 velocity of its cell,
 with an anisotropic (ellipsoidal statistical) diffusion that gives the
-Prandtl number of the Eucken formula.  The continuous rotational
+Prandtl number set by the *prandtl* keyword.  The continuous rotational
 energy of each particle follows a Fokker-Planck process with the same
 relaxation time, and its discrete vibrational level follows a master
 equation of a harmonic oscillator with transitions to adjacent levels.
@@ -638,6 +639,18 @@ axisymmetric models are specific to SPARTA.  `(Kim24c) <#Kim24c>`_
 find *N* = 2 more accurate than 4 in a lid-driven cavity, because of
 the stencils at the walls.
 
+The *prandtl* keyword sets the Prandtl number of a species, and with it
+the heat conductivity, which `(Kim24a) <#Kim24a>`_ takes from the Eucken
+formula, the value *eucken*.  For *vss*, which is the default, it is that
+of a gas of VSS molecules, whose internal energy is carried by their
+self-diffusion, from the theory of `(Mason62) <#Mason62>`_ with the
+self-diffusion coefficient of the VSS model `(Koura91) <#Koura91>`_ and
+the relaxation times of the internal modes.  This is specific to SPARTA.
+For nitrogen with alpha = 1.36, Zrot = 5 and no vibration, the heat
+conductivity is 4% larger than with *eucken* and agrees with DSMC.  In a
+mixture, the value of each species is that of the pure species.  Both give
+2/3 for a monatomic gas.
+
 The Fokker-Planck model pays off if the timestep can exceed the mean
 collision time and the cells the mean free path, i.e. if the time and
 length scales of the flow are much larger than both.  The cost of DSMC
@@ -694,9 +707,11 @@ DSMC                -0.8   -0.1   0.1    0.0    0.5
 *fp*                0.6    0.0    -0.3   -0.5   -0.6
 ==================  =====  =====  =====  =====  =====
 
-The energy flux is within about 1%.  For nitrogen, the shear stress is
-within 1% too, but the energy flux is 3% too low with 200 particles per
-cell and 6% with 10.
+The energy flux is within about 1%.  For nitrogen, against DSMC with
+*relax/select single* and *relax/correct yes*, see below, the shear stress
+is 1.5% and the energy flux 0.5% too low with 100 particles per cell, and
+the energy flux 3% with 10.  With *prandtl eucken*, the energy flux is
+another 3% lower.
 
 In a shock tube of argon with a density ratio of 8, cells and timestep are
 fixed and the density is scaled.  At the lowest density, they resolve the
@@ -827,8 +842,8 @@ styles, it supports only *tce*.
 Style = none is the default (no collisions).  If the vss style is
 specified, then relax = constant is the default.  For the fp style,
 the defaults are relax = constant, scheme = usp, hybrid = no, nmin = 3,
-interp = no, and model = fpm for a single species or model = esfpm for a
-collision mixture with several species.
+interp = no, prandtl = vss, and model = fpm for a single species or
+model = esfpm for a collision mixture with several species.
 
 
 ----------
@@ -934,6 +949,18 @@ https://doi.org/10.1063/5.0258301.
 Fokker-Planck approach for modeling variable hard-sphere gas
 mixtures," AIP Advances, 10, 085219 (2020),
 https://doi.org/10.1063/5.0017289.
+
+.. _Mason62:
+
+.. raw:: html
+
+   <span id="Mason62"></span>
+
+
+
+**(Mason62)** E. A. Mason, L. Monchick, "Heat Conductivity of Polyatomic
+and Polar Gases," J Chem Phys, 36, 1622 (1962),
+https://doi.org/10.1063/1.1732790.
 
 .. _Kim24c:
 

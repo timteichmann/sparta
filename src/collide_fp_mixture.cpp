@@ -685,21 +685,16 @@ void CollideFP::mix_production(int icell)
 
     // internal relaxation times, Kim and Jun (2025a), below Eq. (39):
     //   tau_rot = Z_rot tau_c, tau_vib = Z_vib tau_c
-    // xi_vib for the Prandtl number of Kim and Jun (2025a) Eq. (120) at T^_tr,
-    //   as in the single-species model
+    // Prandtl number at the temperature of the mixture, Kim and Jun (2025a)
+    //   Eq. (120), or as in the single-species model that of the VSS
+    //   parameters of the species, also for its collisions with the others
 
     double rate = 1.0/s.tauc - s.hn*s.rateself;
     s.taurot = s.xirot ? 1.0/(rate*species[s.isp].rotrel) : 0.0;
     s.tauvib = s.vibflag ? 1.0/(rate*species[s.isp].vibrel[0]) : 0.0;
 
-    double xivib = 0.0;
-    if (s.vibflag) {
-      double x = s.thetav/tsafe;
-      xivib = (x < 700.0) ? 2.0*x/expm1(x) : 0.0;
-    }
-    double prandtl = 2.0*(5.0+s.xirot+xivib) / (15.0+2.0*(s.xirot+xivib));
-    s.prandtl = prandtl;
-    s.beta0 = 1.0 - 1.5/prandtl;
+    s.prandtl = prandtl_number(s.isp,s.xirot,s.vibflag,s.thetav,tsafe);
+    s.beta0 = 1.0 - 1.5/s.prandtl;
     s.sumnu = 0.0;
     for (int b = 0; b < nmix; b++) s.sumnu += nupair[a][b];
     s.tau0 = 2.0*(1.0-s.beta0)/s.sumnu;

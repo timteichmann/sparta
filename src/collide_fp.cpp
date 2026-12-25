@@ -67,6 +67,7 @@ enum{PERIODIC,OUTFLOW,REFLECT,SURFACE,AXISYM};  // same as Domain
 enum{FIRST,USP};                       // same as collide_fp_mixture.cpp
 enum{FPM,ESFPM,ESFPMPLUS};             // same as collide_fp_mixture.cpp
 enum{NOINTERP,RANDOM,POLY};            // same as collide_fp_mixture.cpp
+enum{EUCKEN,PRVSS};
 
 // layout of the per-cell coefficient vector
 // entries 0 to NGHOST-1 are communicated to ghost cells
@@ -141,6 +142,7 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
   nmin = 3;
   interp = NOINTERP;
   porder = 0;
+  prstyle = PRVSS;
 
   int iarg = vss_nargs(narg,arg);
   while (iarg < narg) {
@@ -189,6 +191,12 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
           error->all(FLERR,"Illegal collide command");
         iarg++;
       } else error->all(FLERR,"Illegal collide command");
+      iarg += 2;
+    } else if (strcmp(arg[iarg],"prandtl") == 0) {
+      if (iarg+2 > narg) error->all(FLERR,"Illegal collide command");
+      if (strcmp(arg[iarg+1],"eucken") == 0) prstyle = EUCKEN;
+      else if (strcmp(arg[iarg+1],"vss") == 0) prstyle = PRVSS;
+      else error->all(FLERR,"Illegal collide command");
       iarg += 2;
     } else error->all(FLERR,"Illegal collide command");
   }
@@ -691,7 +699,7 @@ void CollideFP::cell_coeffs(int isp, double *mom, double *c)
 /* ----------------------------------------------------------------------
    model-independent properties of a cell from its moments, for
      species Isp: temperatures, energies, VSS viscosity and collision
-     time, Eucken Prandtl number, internal relaxation times
+     time, Prandtl number, internal relaxation times
 ------------------------------------------------------------------------- */
 
 void CollideFP::cell_props(int isp, double *mom, CellProps &cp)
@@ -749,15 +757,7 @@ void CollideFP::cell_props(int isp, double *mom, CellProps &cp)
   double tauc = pp.alpha*(5.0-2.0*pp.omega)*(7.0-2.0*pp.omega) /
     (5.0*(pp.alpha+1.0)*(pp.alpha+2.0)) * mu_p;
 
-  // Prandtl number from the Eucken formula, Kim and Jun (2024a) Eq. (101),
-  //   with xi_vib of Kim and Jun (2024a) Eq. (7) at T_tr
-
-  double xivib = 0.0;
-  if (vibflag) {
-    double x = thetav/tsafe;
-    xivib = (x < 700.0) ? 2.0*x/expm1(x) : 0.0;
-  }
-  double prandtl = 2.0*(5.0+xirot+xivib) / (15.0+2.0*(xirot+xivib));
+  double prandtl = prandtl_number(isp,xirot,vibflag,thetav,tsafe);
 
   // relaxation times tau_rot = Z_rot tau_c, tau_vib = Z_vib tau_c,
   //   Kim and Jun (2024a) Eqs. (13)-(15), Z = 1/rotrel, 1/vibrel of the
@@ -796,6 +796,58 @@ void CollideFP::cell_props(int isp, double *mom, CellProps &cp)
 }
 
 /* ----------------------------------------------------------------------
+   Prandtl number of species ISP at the temperature T
+   prandtl eucken: the Eucken formula, Kim and Jun (2024a) Eq. (101), with
+     xi_vib of Kim and Jun (2024a) Eq. (7)
+   prandtl vss: that of the heat conductivity of a gas of VSS molecules,
+     as DSMC simulates, Pr = c_p mu / kappa
+   the internal energy c_j of a mode, in units of k, is carried by the
+     self-diffusion of the molecules, r = rho D / mu, and its exchange with
+     the translational energy lowers the conductivity, Mason and Monchick
+     (1962):
+     kappa m / (k mu) = 15/4 + sum_j c_j (r - 2/pi A^2/B_j), A = 5/2 - r,
+     B_j = Z_j + 2/pi (5/3 c_j + r), Z_j = 4/pi tau_j p/mu
+   r = 3 alpha (7 - 2 omega) / (5 (alpha + 2)) of the VSS model, Koura and
+     Matsumoto (1991)
+   the coupling of rotation and vibration through the translational heat
+     flux is neglected, below 1% in Pr for Z_rot and Z_vib of 5 and above
+   both give 2/3 for a monatomic gas; SPARTA's own choice
+------------------------------------------------------------------------- */
+
+double CollideFP::prandtl_number(int isp, int xirot, int vibflag,
+                                 double thetav, double t)
+{
+  if (!xirot && !vibflag) return 2.0/3.0;
+
+  if (prstyle == EUCKEN) {
+    double xivib = 0.0;
+    if (vibflag) {
+      double x = thetav/t;
+      xivib = (x < 700.0) ? 2.0*x/expm1(x) : 0.0;
+    }
+    return 2.0*(5.0+xirot+xivib) / (15.0+2.0*(xirot+xivib));
+  }
+
+  Particle::Species &sp = particle->species[isp];
+  Params &pp = params[isp][isp];
+  double r = 3.0*pp.alpha*(7.0-2.0*pp.omega) / (5.0*(pp.alpha+2.0));
+  double zfac = 4.0/MY_PI * pp.alpha*(5.0-2.0*pp.omega)*(7.0-2.0*pp.omega) /
+    (5.0*(pp.alpha+1.0)*(pp.alpha+2.0));
+  double kappa = 3.75, cp = 2.5;
+  for (int j = 0; j < 2; j++) {
+    if ((j == 0 && !xirot) || (j == 1 && !vibflag)) continue;
+    double cj = (j == 0) ? 0.5*xirot : cv_vib(t,thetav)/update->boltz;
+    double rel = (j == 0) ? sp.rotrel : sp.vibrel[0];
+    cp += cj;
+    kappa += cj*r;
+    if (rel > 0.0)
+      kappa -= cj*2.0/MY_PI*(2.5-r)*(2.5-r) /
+        (zfac/rel + 2.0/MY_PI*(5.0/3.0*cj + r));
+  }
+  return cp/kappa;
+}
+
+/* ----------------------------------------------------------------------
    coefficients of the FPM model, Kim and Jun (2024a), from the cell properties
      Cp and the moments Mom, with the first-order scheme of Kim and Jun (2024a)
      Sec. 4 or the USP scheme of Kim and Jun (2025b) Sec. 3
@@ -829,7 +881,7 @@ void CollideFP::coeffs_fpm(CellProps &cp, double *mom, double *c)
   if (scheme == FIRST) {
 
     // first-order scheme, Kim and Jun (2024a) Sec. 4
-    // nu from Eucken Pr, raised for the positivity of D_ij,
+    // nu from the Prandtl number, raised for the positivity of D_ij,
     //   iteration of Kim and Jun (2024a) Eq. (118) since tau, nu, T_tr^rel
     //   depend on each other
     // if internal modes hotter than T_tr make it converge slowly, from

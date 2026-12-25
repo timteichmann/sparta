@@ -87,6 +87,7 @@ class CollideFP : public CollideVSS {
   int interp;           // NOINTERP, RANDOM or POLY interpolation of
                         //   cell coefficients
   int porder;           // order of the polynomial reconstruction, 2 or 4
+  int prstyle;          // EUCKEN or PRVSS, the Prandtl number
 
   int maxcell;          // allocated length of per-cell arrays
   double **coef;        // per-cell FP coefficients, owned + ghost cells
@@ -439,7 +440,7 @@ class CollideFP : public CollideVSS {
     double erot_eq,evib_eq;     // their equilibrium values at teq
     double mu_p;                // VSS viscosity / pressure
     double tauc;                // mean collision time
-    double prandtl;             // Eucken Prandtl number
+    double prandtl;             // Prandtl number
     double taurot,tauvib;       // internal relaxation times
     double pi[6];               // Pi_ij = <C_i C_j>, xx,yy,zz,xy,xz,yz
   };
@@ -455,6 +456,7 @@ class CollideFP : public CollideVSS {
   void random_strain(double, double, double, double *, double *);
   double strain_decay(double, double, double, double, double &);
   double decay_factor(double, double, double, double);
+  double prandtl_number(int, int, int, double, double);
   double positive_random(double, double, double);
   int limit_exchange(double, double &, double &);
   void fp_update_cell(int, int);
