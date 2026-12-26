@@ -17,6 +17,7 @@
 
 #include "math.h"
 #include "stdint.h"
+#include "string.h"
 #ifdef __SSE2__
 #include "emmintrin.h"
 #endif
@@ -52,8 +53,18 @@ typedef double vec4 __attribute__((vector_size(32),aligned(8),may_alias));
 typedef uint64_t uvec4 __attribute__((vector_size(32),aligned(8),may_alias));
 
 static SIMD_INLINE vec4 set4(double a) {vec4 v = {a,a,a,a}; return v;}
+static SIMD_INLINE vec4 make4(double a, double b, double c, double d) {
+  vec4 v = {a,b,c,d}; return v;}
 static SIMD_INLINE vec4 load4(const double *p) {return *(const vec4 *) p;}
 static SIMD_INLINE void store4(double *p, const vec4 &v) {*(vec4 *) p = v;}
+static SIMD_INLINE uvec4 loadu4(const uint64_t *p) {return *(const uvec4 *) p;}
+static SIMD_INLINE void storeu4(uint64_t *p, const uvec4 &v) {
+  *(uvec4 *) p = v;}
+
+// the same bits as the other type
+
+static SIMD_INLINE vec4 bits4(const uvec4 &a) {return (vec4) a;}
+static SIMD_INLINE uvec4 bitsu4(const vec4 &a) {return (uvec4) a;}
 
 // A > B ? X : Y
 
@@ -82,10 +93,8 @@ typedef Array4<double> vec4;
 typedef Array4<uint64_t> uvec4;
 
 #define SPARTA_OP4(OP) \
-  template <typename T> static inline Array4<T> operator OP \
-    (const Array4<T> &x, const Array4<T> &y) { \
-    Array4<T> r; for (int i = 0; i < 4; i++) r.a[i] = x.a[i] OP y.a[i]; \
-    return r;} \
+  static inline vec4 operator OP (const vec4 &x, const vec4 &y) { \
+    vec4 r; for (int i = 0; i < 4; i++) r.a[i] = x.a[i] OP y.a[i]; return r;} \
   static inline vec4 operator OP (const vec4 &x, double y) { \
     vec4 r; for (int i = 0; i < 4; i++) r.a[i] = x.a[i] OP y; return r;} \
   static inline vec4 operator OP (double x, const vec4 &y) { \
@@ -96,9 +105,34 @@ SPARTA_OP4(*)
 SPARTA_OP4(/)
 #undef SPARTA_OP4
 
+#define SPARTA_OPU4(OP) \
+  static inline uvec4 operator OP (const uvec4 &x, const uvec4 &y) { \
+    uvec4 r; for (int i = 0; i < 4; i++) r.a[i] = x.a[i] OP y.a[i]; \
+    return r;} \
+  static inline uvec4 operator OP (const uvec4 &x, uint64_t y) { \
+    uvec4 r; for (int i = 0; i < 4; i++) r.a[i] = x.a[i] OP y; return r;}
+SPARTA_OPU4(+)
+SPARTA_OPU4(^)
+SPARTA_OPU4(|)
+SPARTA_OPU4(&)
+SPARTA_OPU4(<<)
+SPARTA_OPU4(>>)
+#undef SPARTA_OPU4
+
+static inline uvec4 loadu4(const uint64_t *p) {
+  uvec4 v = {{p[0],p[1],p[2],p[3]}}; return v;}
+static inline void storeu4(uint64_t *p, const uvec4 &v) {
+  for (int i = 0; i < 4; i++) p[i] = v[i];}
+static inline vec4 bits4(const uvec4 &a) {
+  vec4 r; memcpy(&r,&a,sizeof(vec4)); return r;}
+static inline uvec4 bitsu4(const vec4 &a) {
+  uvec4 r; memcpy(&r,&a,sizeof(vec4)); return r;}
+
 static inline vec4 &operator+=(vec4 &x, const vec4 &y) {return x = x+y;}
 
 static inline vec4 set4(double a) {vec4 v = {{a,a,a,a}}; return v;}
+static inline vec4 make4(double a, double b, double c, double d) {
+  vec4 v = {{a,b,c,d}}; return v;}
 static inline vec4 load4(const double *p) {
   vec4 v = {{p[0],p[1],p[2],p[3]}}; return v;}
 static inline void store4(double *p, const vec4 &v) {

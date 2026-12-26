@@ -13,6 +13,7 @@
 ------------------------------------------------------------------------- */
 
 #include "random_xoshiro.h"
+#include "simd4.h"
 
 using namespace SPARTA_NS;
 
@@ -29,12 +30,14 @@ using namespace SPARTA_NS;
 
 RanXoshiro::RanXoshiro(uint64_t seed)
 {
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 20; i++) {
     seed += 0x9e3779b97f4a7c15ULL;
     uint64_t z = seed;
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
     z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-    s[i] = z ^ (z >> 31);
+    z ^= z >> 31;
+    if (i < 4) s[i] = z;
+    else s4[i%4][i/4-1] = z;
   }
 
   edge[0] = AREA / exp(-0.5*TAIL*TAIL);
@@ -73,34 +76,48 @@ double RanXoshiro::outside(int i, double x)
   }
 }
 
+static SIMD_INLINE uvec4 rotl4(const uvec4 &x, int k)
+{
+  return (x << k) | (x >> (64-k));
+}
+
 /* ----------------------------------------------------------------------
-   N Gaussian numbers in X, the same as from N calls of gaussian()
-   faster, since the state stays in local variables
+   N Gaussian numbers in X, which has room for N rounded up to a multiple of 4
+   as gaussian() for one number, but with the upper 52 bits as position,
+     which become the fraction of a number in [1,2) without a conversion
 ------------------------------------------------------------------------- */
 
+SIMD_CLONES
 void RanXoshiro::gaussian(int n, double *x)
 {
-  uint64_t s0 = s[0], s1 = s[1], s2 = s[2], s3 = s[3];
+  uvec4 s0 = loadu4(s4[0]), s1 = loadu4(s4[1]), s2 = loadu4(s4[2]),
+    s3 = loadu4(s4[3]);
 
-  for (int k = 0; k < n; k++) {
-    uint64_t u = rotl(s0+s3,23) + s0;
-    uint64_t t = s1 << 17;
-    s2 ^= s0;
-    s3 ^= s1;
-    s1 ^= s2;
-    s0 ^= s3;
-    s2 ^= t;
-    s3 = rotl(s3,45);
+  for (int k = 0; k < n; k += 4) {
+    uvec4 u = rotl4(s0+s3,23) + s0;
+    uvec4 t = s1 << 17;
+    s2 = s2 ^ s0;
+    s3 = s3 ^ s1;
+    s1 = s1 ^ s2;
+    s0 = s0 ^ s3;
+    s2 = s2 ^ t;
+    s3 = rotl4(s3,45);
 
-    int i = static_cast<int> (u & 255);
-    double y = static_cast<double> (static_cast<int64_t> (u >> 11)) * width[i];
-    if (y >= edge[i+1]) {
-      s[0] = s0; s[1] = s1; s[2] = s2; s[3] = s3;
-      y = outside(i,y);
-      s0 = s[0]; s1 = s[1]; s2 = s[2]; s3 = s[3];
-    }
-    x[k] = flip(y,u);
+    // edges of the layer and of the next one
+
+    const double *e0 = &edge[u[0] & 255], *e1 = &edge[u[1] & 255];
+    const double *e2 = &edge[u[2] & 255], *e3 = &edge[u[3] & 255];
+    vec4 lo = make4(e0[0],e1[0],e2[0],e3[0]);
+    vec4 hi = make4(e0[1],e1[1],e2[1],e3[1]);
+    uint64_t one = 0x3ff0000000000000ULL;       // bits of 1.0
+    vec4 y = (bits4((u >> 12) | one) - 1.0) * lo;
+    store4(&x[k],bits4(bitsu4(y) | ((u & 256) << 55)));
+
+    if (any_le4(hi,y))
+      for (int l = 0; l < 4; l++)
+        if (y[l] >= hi[l])
+          x[k+l] = flip(outside(static_cast<int> (u[l] & 255),y[l]),u[l]);
   }
 
-  s[0] = s0; s[1] = s1; s[2] = s2; s[3] = s3;
+  storeu4(s4[0],s0); storeu4(s4[1],s1); storeu4(s4[2],s2); storeu4(s4[3],s3);
 }

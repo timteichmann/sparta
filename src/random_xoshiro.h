@@ -27,6 +27,8 @@ namespace SPARTA_NS {
 // Gaussian numbers by the ziggurat method of Marsaglia and Tsang (2000),
 //   doi:10.18637/jss.v005.i08, with 256 layers; the layer, the sign and
 //   the position use separate bits of a 64-bit number
+// arrays of Gaussian numbers come from 4 more generators, advanced together
+//   with vector instructions, except those outside the next layer
 
 class RanXoshiro {
  public:
@@ -47,11 +49,14 @@ class RanXoshiro {
     return flip(x,u);
   }
 
+  // N Gaussian numbers, writes up to the next multiple of 4
+
   void gaussian(int, double *);
 
  private:
   static constexpr double TWOM53 = 1.0/9007199254740992.0;   // 2^-53
   uint64_t s[4];
+  uint64_t s4[4][4];      // state of the 4 generators for arrays
   double edge[257];       // right edge of each layer, edge[1] = start of
                           //   the tail, edge[256] = 0
   double height[257];     // exp(-x^2/2) at the edges
