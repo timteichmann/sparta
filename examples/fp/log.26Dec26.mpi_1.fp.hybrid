@@ -20,12 +20,12 @@ create_box  	    0 0.02 -0.000005 0.000005 -0.5 0.5
 Created orthogonal box = (0 -5e-06 -0.5) to (0.02 5e-06 0.5)
 create_grid 	    2000 1 1
 Created 2000 child grid cells
-  CPU time = 0.000768727 secs
-  create/ghost percent = 78.9793 21.0207
+  CPU time = 0.000675148 secs
+  create/ghost percent = 75.9718 24.0282
 balance_grid        rcb cell
 Balance grid migrated 0 cells
-  CPU time = 0.000230857 secs
-  reassign/sort/migrate/ghost percent = 45.9042 1.16696 10.4251 42.5038
+  CPU time = 0.000244097 secs
+  reassign/sort/migrate/ghost percent = 44.5319 1.04139 15.9023 38.5244
 
 region		    HP block 0 0.01 INF INF INF INF
 region		    LP block 0.01 0.02 INF INF INF INF
@@ -38,10 +38,10 @@ global		    fnum 2e11
 
 create_particles    hp n 0 region HP
 Created 49999 particles
-  CPU time = 0.0066544 secs
+  CPU time = 0.00634554 secs
 create_particles    lp n 0 region LP
 Created 6250 particles
-  CPU time = 0.000475138 secs
+  CPU time = 0.00068927 secs
 
 collide             fp all ar.vss hybrid 0.5 3.0 interp random
 
@@ -76,48 +76,48 @@ Step Np c_nfp c_dtt c_dxl c_KS
      250    56249         1062     1.693997    1.0737258 3.4949898e-16 
      300    56249         1079    1.8206992    1.0980256 3.4949898e-16 
      350    56249         1089    1.7851787    1.0905748 3.4949898e-16 
-     400    56249         1094    1.7414214    1.1211564 3.4949898e-16 
-Loop time of 2.80271 on 1 procs for 400 steps with 56249 particles
-Performance: 142.719 timesteps/s, 8.028 Mparticle-step/s
+     400    56249         1098    1.7189255    1.1202524 3.4949898e-16 
+Loop time of 2.20189 on 1 procs for 400 steps with 56249 particles
+Performance: 181.662 timesteps/s, 10.218 Mparticle-step/s
 
 MPI task timing breakdown:
 Section |  min time  |  avg time  |  max time  |%varavg| %total
 ---------------------------------------------------------------
-Move    | 1.0649     | 1.0649     | 1.0649     |   0.0 | 38.00
-Coll    | 1.6465     | 1.6465     | 1.6465     |   0.0 | 58.75
-Sort    | 0.084637   | 0.084637   | 0.084637   |   0.0 |  3.02
-Comm    | 0.001075   | 0.001075   | 0.001075   |   0.0 |  0.04
+Move    | 0.91359    | 0.91359    | 0.91359    |   0.0 | 41.49
+Coll    | 1.2225     | 1.2225     | 1.2225     |   0.0 | 55.52
+Sort    | 0.061112   | 0.061112   | 0.061112   |   0.0 |  2.78
+Comm    | 0.00067418 | 0.00067418 | 0.00067418 |   0.0 |  0.03
 Modify  | 0          | 0          | 0          |   0.0 |  0.00
-Output  | 0.0040497  | 0.0040497  | 0.0040497  |   0.0 |  0.14
-MPI Sync| 0.0013193  | 0.0013193  | 0.0013193  |   0.0 |  0.05
-Other   |            | 0.0001932  |            |       |  0.01
+Output  | 0.0029911  | 0.0029911  | 0.0029911  |   0.0 |  0.14
+MPI Sync| 0.00086261 | 0.00086261 | 0.00086261 |   0.0 |  0.04
+Other   |            | 0.0001217  |            |       |  0.01
 
 Particle moves    = 22499600 (22.5M)
-Cells touched     = 41066383 (41.1M)
+Cells touched     = 41066209 (41.1M)
 Particle comms    = 0 (0K)
-Boundary collides = 17571304 (17.6M)
+Boundary collides = 17571062 (17.6M)
 Boundary exits    = 0 (0K)
 SurfColl checks   = 0 (0K)
 SurfColl occurs   = 0 (0K)
 Surf reactions    = 0 (0K)
-Collide attempts  = 629239 (0.629M)
-Collide occurs    = 435346 (0.435M)
+Collide attempts  = 629131 (0.629M)
+Collide occurs    = 435289 (0.435M)
 Reactions         = 0 (0K)
 Particles stuck   = 0
 Axisymm bad moves = 0
 
-Particle-moves/CPUsec/proc: 8.02781e+06
+Particle-moves/CPUsec/proc: 1.02183e+07
 Particle-moves/step: 56249
-Cell-touches/particle/step: 1.82521
+Cell-touches/particle/step: 1.8252
 Particle comm iterations/step: 1
 Particle fraction communicated: 0
-Particle fraction colliding with boundary: 0.780961
+Particle fraction colliding with boundary: 0.78095
 Particle fraction exiting boundary: 0
 Surface-checks/particle/step: 0
 Surface-collisions/particle/step: 0
 Surf-reactions/particle/step: 0
-Collision-attempts/particle/step: 0.0279667
-Collisions/particle/step: 0.0193491
+Collision-attempts/particle/step: 0.0279619
+Collisions/particle/step: 0.0193465
 Reactions/particle/step: 0
 
 Particles: 56249 ave 56249 max 56249 min
