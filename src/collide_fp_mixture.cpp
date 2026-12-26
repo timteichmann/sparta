@@ -211,26 +211,38 @@ void CollideFP::mix_sort(int icell, int np)
 {
   Particle::OnePart *particles = particle->particles;
   Particle::Species *species = particle->species;
-  int *next = particle->next;
   int *s2s = mixture->species2species;
   double boltz = update->boltz;
 
   grow_fp_perparticle(np);
 
-  // particles of the cell sorted by mixture species
+  // particles of the cell sorted by mixture species, lev_new = species of
+  //   each until then
 
+  int *list = cell_particles(icell,np);
   for (int a = 0; a < nmix; a++) msp[a].np = 0;
-  for (int ip = grid->cinfo[icell].first; ip >= 0; ip = next[ip])
-    msp[s2s[particles[ip].ispecies]].np++;
+  for (int i = 0; i < np; i++) {
+    prefetch_particle(&particles[list[i+NAHEAD]]);
+    int a = s2s[particles[list[i]].ispecies];
+    lev_new[i] = a;
+    msp[a].np++;
+  }
   int offset = 0;
   for (int a = 0; a < nmix; a++) {
     msp[a].first = offset;
     offset += msp[a].np;
     msp[a].np = 0;
   }
-  for (int ip = grid->cinfo[icell].first; ip >= 0; ip = next[ip]) {
-    MixSpecies &s = msp[s2s[particles[ip].ispecies]];
-    fplist[s.first + s.np++] = ip;
+  for (int i = 0; i < np; i++) {
+    MixSpecies &s = msp[lev_new[i]];
+    int m = s.first + s.np++;
+    Particle::OnePart *p = &particles[list[i]];
+    fplist[m] = list[i];
+    pv[0][m] = p->v[0];
+    pv[1][m] = p->v[1];
+    pv[2][m] = p->v[2];
+    erot_old[m] = p->erot;
+    evib_old[m] = p->evib;
   }
 
   double volume = grid->cinfo[icell].volume / grid->cinfo[icell].weight;
@@ -254,15 +266,9 @@ void CollideFP::mix_sort(int icell, int np)
     double sum[3] = {0.0,0.0,0.0};
     for (int i = 0; i < s.np; i++) {
       int m = s.first+i;
-      Particle::OnePart *p = &particles[fplist[m]];
-      pv[0][m] = p->v[0];
-      pv[1][m] = p->v[1];
-      pv[2][m] = p->v[2];
-      erot_old[m] = p->erot;
-      evib_old[m] = p->evib;
-      sum[0] += p->v[0];
-      sum[1] += p->v[1];
-      sum[2] += p->v[2];
+      sum[0] += pv[0][m];
+      sum[1] += pv[1][m];
+      sum[2] += pv[2][m];
     }
     for (int d = 0; d < 3; d++) mv[d] += s.mass*sum[d];
     mtot += s.np*s.mass;

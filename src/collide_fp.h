@@ -101,6 +101,11 @@ class CollideFP : public CollideVSS {
   double *erot_old,*evib_old;
   int *lev_old;
   int *fplist;          // particle indices of an FP cell
+  int maxlist;          // allocated length of partlist
+  int *partlist;        // particle indices cell by cell, see list_particles()
+  int *listend;         // per owned cell: end of its indices in partlist,
+                        //   -1 if its linked list has changed since
+  int *celllist;        // indices of a cell with a changed list
   enum{NPARRAY=16};
   double *pblock;       // the following arrays
   double *pv[3];        // velocities, one array per component
@@ -445,6 +450,19 @@ class CollideFP : public CollideVSS {
     double pi[6];               // Pi_ij = <C_i C_j>, xx,yy,zz,xy,xz,yz
   };
 
+  // request the state of a particle from memory before it is read
+
+  enum{NAHEAD=16};      // # of particles requested in advance
+
+  static inline void prefetch_particle(const Particle::OnePart *p) {
+#ifdef __GNUC__
+    __builtin_prefetch(p,1);
+    __builtin_prefetch(&p->evib,1);
+#endif
+  }
+
+  void list_particles();
+  int *cell_particles(int, int);
   int cell_gather(int, int);
   void cell_moments(int, int, double *);
   void cell_coeffs(int, double *, double *);

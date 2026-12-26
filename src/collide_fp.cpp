@@ -224,6 +224,9 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
   lev_old = NULL;
   pblock = NULL;
   fplist = lev_new = NULL;
+  celllist = NULL;
+  maxlist = 0;
+  partlist = listend = NULL;
 
   ncollstep = 0;
 
@@ -280,6 +283,9 @@ CollideFP::~CollideFP()
   memory->destroy(pblock);
   memory->destroy(lev_new);
   memory->destroy(fplist);
+  memory->destroy(celllist);
+  memory->destroy(partlist);
+  memory->destroy(listend);
   memory->destroy(proclist);
   memory->destroy(sbuf);
   memory->destroy(rbuf);
@@ -430,6 +436,8 @@ void CollideFP::collisions()
   if (nchan && update->ntimestep == vre_next) chem_reset(0);
   bigint nreact_fp = 0;
 
+  list_particles();
+
   // per-cell moments, FP coefficients and switching criterion
   // Kim and Jun (2024b) Sec. 3.2, Eq. (26): FP if dt/tau_c > k_tau or
   //   dx/lambda > k_lambda
@@ -484,6 +492,7 @@ void CollideFP::collisions()
       if (nreaction) {
         nreact_fp += nreaction;
         np = cinfo[icell].count;
+        listend[icell] = -1;
         if (np < nmin) {
           coefvalid[icell] = 0;
           continue;
@@ -569,6 +578,55 @@ void CollideFP::end_of_run()
 }
 
 /* ----------------------------------------------------------------------
+   indices of the particles of all owned cells in partlist, cell by cell,
+     in the order of the linked lists that Particle::sort() has built
+   following a linked list waits for the memory at every particle, since the
+     next one is only known then; with the indices at hand, the particles
+     are requested NAHEAD in advance
+------------------------------------------------------------------------- */
+
+void CollideFP::list_particles()
+{
+  Particle::OnePart *particles = particle->particles;
+  Grid::ChildInfo *cinfo = grid->cinfo;
+  int nglocal = grid->nlocal;
+  int nplocal = particle->nlocal;
+
+  if (nplocal+NAHEAD > maxlist) {
+    maxlist = particle->maxlocal+NAHEAD;
+    memory->destroy(partlist);
+    memory->create(partlist,maxlist,"collide:partlist");
+  }
+
+  int n = 0;
+  for (int icell = 0; icell < nglocal; icell++) {
+    listend[icell] = n;
+    n += cinfo[icell].count;
+  }
+  for (int i = 0; i < nplocal; i++) partlist[listend[particles[i].icell]++] = i;
+  for (int i = 0; i < NAHEAD; i++) partlist[n+i] = 0;
+}
+
+/* ----------------------------------------------------------------------
+   indices of the NP particles of owned cell Icell, followed by at least
+     NAHEAD others to request in advance
+------------------------------------------------------------------------- */
+
+int *CollideFP::cell_particles(int icell, int np)
+{
+  if (listend[icell] >= 0) return &partlist[listend[icell]-np];
+
+  // a cell whose particles were changed by reactions
+
+  int *next = particle->next;
+  int n = 0;
+  for (int ip = grid->cinfo[icell].first; ip >= 0; ip = next[ip])
+    celllist[n++] = ip;
+  for (int i = 0; i < NAHEAD; i++) celllist[n+i] = celllist[0];
+  return celllist;
+}
+
+/* ----------------------------------------------------------------------
    copy the particles of cell Icell of a single species to the per-particle
      arrays: indices to fplist, velocities to pv, rotational energies to
      erot_old and vibrational levels to lev_old
@@ -581,39 +639,36 @@ int CollideFP::cell_gather(int icell, int np)
 {
   Particle::OnePart *particles = particle->particles;
   Particle::Species *species = particle->species;
-  int *next = particle->next;
 
   // fplist, not plist of Collide, whose length npmax also sizes the
   //   subcell vectors
 
   grow_fp_perparticle(np);
 
-  int n = 0;
-  for (int ip = grid->cinfo[icell].first; ip >= 0; ip = next[ip])
-    fplist[n++] = ip;
-
-  int isp = particles[fplist[0]].ispecies;
+  int n = np;
+  int *list = cell_particles(icell,np);
+  int isp = particles[list[0]].ispecies;
   int flag = 0;
   double *vx = pv[0], *vy = pv[1], *vz = pv[2];
   for (int i = 0; i < n; i++) {
-    Particle::OnePart *p = &particles[fplist[i]];
+    prefetch_particle(&particles[list[i+NAHEAD]]);
+    Particle::OnePart *p = &particles[list[i]];
+    fplist[i] = list[i];
     flag |= (p->ispecies != isp);
     vx[i] = p->v[0];
     vy[i] = p->v[1];
     vz[i] = p->v[2];
+    erot_old[i] = p->erot;
+    evib_old[i] = p->evib;
   }
   if (flag) return -1;
-  if (rotstyle != NONE)
-    for (int i = 0; i < n; i++) erot_old[i] = particles[fplist[i]].erot;
 
   if (vibstyle == DISCRETE) {
     double fac = 0.0;
     if (species[isp].vibdof)
       fac = 1.0 / (update->boltz*species[isp].vibtemp[0]);
-    for (int i = 0; i < n; i++) {
-      evib_old[i] = particles[fplist[i]].evib;
+    for (int i = 0; i < n; i++)
       lev_old[i] = static_cast<int> (evib_old[i]*fac + 0.5);
-    }
   }
 
   return isp;
@@ -2869,6 +2924,7 @@ void CollideFP::grow_fp_percell(int n)
   if (nmix > 1) memory->grow(mcoef,maxcell,mncoef,"collide:mcoef");
   memory->grow(coefvalid,maxcell,"collide:coefvalid");
   memory->grow(skipflag,maxcell,"collide:skipflag");
+  memory->grow(listend,maxcell,"collide:listend");
   memory->grow(fpmode,maxcell,"collide:fpmode");
   memory->grow(dt_tauc,maxcell,"collide:dt_tauc");
   memory->grow(dx_lambda,maxcell,"collide:dx_lambda");
@@ -2903,11 +2959,13 @@ void CollideFP::grow_fp_perparticle(int n)
   memory->destroy(lev_new);
   memory->destroy(pblock);
   memory->destroy(fplist);
+  memory->destroy(celllist);
   memory->create(erot_old,npmax_fp,"collide:erot_old");
   memory->create(evib_old,npmax_fp,"collide:evib_old");
   memory->create(lev_old,npmax_fp,"collide:lev_old");
   memory->create(lev_new,npmax_fp,"collide:lev_new");
   memory->create(fplist,npmax_fp,"collide:fplist");
+  memory->create(celllist,npmax_fp+NAHEAD,"collide:celllist");
 
   // arrays of the update, in one block
 
