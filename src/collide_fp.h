@@ -94,7 +94,8 @@ class CollideFP : public CollideVSS {
   double **mcoef;       // per-cell mixture coefficients, owned + ghost
   int mghost,mncoef;    // # of mcoef entries sent to ghosts, in all
   int *coefvalid;       // 1 if coef (mcoef with interp) of a cell is set,
-                        //   owned + ghost cells
+                        //   2 if the cell can have coefficients, which are
+                        //   not computed yet, owned + ghost cells
   int *skipflag;        // 1 for owned cells skipped by DSMC
 
   int npmax_fp;         // allocated length of per-particle scratch
@@ -465,7 +466,8 @@ class CollideFP : public CollideVSS {
   int *cell_particles(int, int);
   int cell_gather(int, int);
   void cell_moments(int, int, double *);
-  void cell_coeffs(int, double *, double *);
+  void cell_coeffs(CellProps &, double *, double *);
+  void deferred_coeffs(int);
   void cell_props(int, double *, CellProps &);
   void coeffs_fpm(CellProps &, double *, double *);
   void exchange_noise(double, double, double, double, double, double, double,

@@ -466,8 +466,8 @@ void CollideFP::mix_sums(int first, int n, double *s)
        species, then the conservative correction of Kim and Jun (2025a)
        Sec. V.B
    with random or polynomial interpolation, collisions() calls
-     mix_coeffs() for every cell first and mix_step() after the ghost
-     exchange
+     mix_coeffs() for all cells whose coefficients are used first and
+     mix_step() after the ghost exchange
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_update(int icell)

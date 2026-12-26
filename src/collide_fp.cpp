@@ -430,6 +430,7 @@ void CollideFP::collisions()
   int dimension = domain->dimension;
   double dt = update->dt;
   double mom[NMOM];
+  CellProps cp;
 
   // forget the bounds of the reaction rates when Collide resets vremax
 
@@ -458,9 +459,13 @@ void CollideFP::collisions()
       int isp = cell_gather(icell,np);
       if (isp < 0) continue;
       cell_moments(icell,np,mom);
-      cell_coeffs(isp,mom,coef[icell]);
-      criteria[0] = coef[icell][NCOEF];
-      criteria[1] = coef[icell][NCOEF+1];
+      cell_props(isp,mom,cp);
+
+      // Kim and Jun (2024b) Eqs. (27)-(28)
+
+      criteria[0] = 1.0/cp.tauc;
+      criteria[1] = 1.0/(cp.tauc *
+        sqrt(8.0*update->boltz*cp.tsafe/(MY_PI*cp.mass)));
     }
 
     double dx = cells[icell].hi[0] - cells[icell].lo[0];
@@ -506,11 +511,19 @@ void CollideFP::collisions()
     //   updated here with the particle data just gathered; with it, the
     //   coefficients of every cell with at least nmin particles are stored
     //   first
+    // for interp poly, those of DSMC cells only once a stencil needs them
 
+    if (fpmode[icell] == 0 && interp != RANDOM) {
+      coefvalid[icell] = 2;
+      continue;
+    }
     if (nmix > 1) {
       if (interp) mix_coeffs(icell);
-      else if (fpmode[icell] == 1) mix_update(icell);
-    } else if (!interp && fpmode[icell] == 1) fp_update_cell(icell,np);
+      else mix_update(icell);
+    } else {
+      cell_coeffs(cp,mom,coef[icell]);
+      if (!interp) fp_update_cell(icell,np);
+    }
   }
 
   nmodecell = nlocal;
@@ -521,8 +534,20 @@ void CollideFP::collisions()
   if (interp) {
     if (!grid->hashfilled) grid->rehash();
     if (gridstamp != grid->nghostset) grid_reset();
+    if (interp == POLY)
+      for (int i = 0; i < nreply; i++)
+        if (replycell[i] >= 0) deferred_coeffs(replycell[i]);
     ghost_exchange();
-    if (interp == POLY) poly_stencils();
+    if (interp == POLY) {
+      poly_stencils();
+      for (int icell = 0; icell < nlocal; icell++) {
+        if (fpmode[icell] != 1) continue;
+        int *ord = stenord[icell];
+        int n = (ord[0]+1)*(ord[1]+1)*(ord[2]+1);
+        if (n == 1) continue;
+        for (int i = 0; i < n; i++) deferred_coeffs(sten[icell][i]);
+      }
+    }
   }
 
   // FP update
@@ -727,27 +752,41 @@ void CollideFP::cell_moments(int icell, int np, double *mom)
 }
 
 /* ----------------------------------------------------------------------
-   FP coefficients of a cell from its moments, for species Isp
-   cell_props() gives the gas properties of the cell, the model
-     function turns them into the coefficients
-   c[0:NCOEF-1] = coefficients, see enum above
-   c[NCOEF] = 1/tau_c, c[NCOEF+1] = 1/lambda for the switching criterion
+   FP coefficients C of a cell, see enum above, from its moments and the gas
+     properties of cell_props(), with the model function
 ------------------------------------------------------------------------- */
 
-void CollideFP::cell_coeffs(int isp, double *mom, double *c)
+void CollideFP::cell_coeffs(CellProps &cp, double *mom, double *c)
 {
-  CellProps cp;
-  cell_props(isp,mom,cp);
-
-  // switching criterion values, Kim and Jun (2024b) Eqs. (27)-(28)
-
-  c[NCOEF] = 1.0/cp.tauc;
-  c[NCOEF+1] = 1.0/(cp.tauc*sqrt(8.0*update->boltz*cp.tsafe/(MY_PI*cp.mass)));
-
   switch (model) {
   case FPM:
     coeffs_fpm(cp,mom,c);
     break;
+  }
+}
+
+/* ----------------------------------------------------------------------
+   coefficients of cell Icell, for a DSMC cell in the stencil of a
+     Fokker-Planck cell, if they are not known yet
+------------------------------------------------------------------------- */
+
+void CollideFP::deferred_coeffs(int icell)
+{
+  if (coefvalid[icell] != 2) return;
+  coefvalid[icell] = 1;
+
+  int np = grid->cinfo[icell].count;
+  if (nmix > 1) {
+    double unused[2];
+    mix_moments(icell,np,unused);
+    mix_coeffs(icell);
+  } else {
+    double mom[NMOM];
+    CellProps cp;
+    int isp = cell_gather(icell,np);
+    cell_moments(icell,np,mom);
+    cell_props(isp,mom,cp);
+    cell_coeffs(cp,mom,coef[icell]);
   }
 }
 
@@ -2920,7 +2959,7 @@ void CollideFP::grow_fp_percell(int n)
   if (n <= maxcell) return;
   int old = maxcell;
   while (maxcell < n) maxcell += DELTA;
-  memory->grow(coef,maxcell,NCOEF+2,"collide:coef");
+  memory->grow(coef,maxcell,NCOEF,"collide:coef");
   if (nmix > 1) memory->grow(mcoef,maxcell,mncoef,"collide:mcoef");
   memory->grow(coefvalid,maxcell,"collide:coefvalid");
   memory->grow(skipflag,maxcell,"collide:skipflag");
