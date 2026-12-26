@@ -591,9 +591,9 @@ void CollideFP::mix_step(int icell)
      Sec. III, and the momentum and temperature exchange between species over
      the step
    sets per species: taurot, tauvib, crot, cvib, trot, tvib, wr, wv,
-     derot, dlev, prandtl, beta0, sumnu, tau0, kheat, psig, smix, pheat,
-     tdiff, unew, kvel, dte, ptrmix, dthat, qstep, qint, ptr, duu, and
-     smat, hmat, wmat, tdmat
+     derot, dlev, prandtl, beta0, sumnu, tau0, kheat, tdiff, unew, kvel,
+     dte, dthat, qstep, for scheme first also psig, smix, pheat, ptrmix,
+     qint, ptr, duu, and smat, hmat, wmat, tdmat
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_production(int icell)
@@ -889,11 +889,12 @@ void CollideFP::mix_production(int icell)
 
       double ca = mp.s0 + mp.sa - mp.sd*dth;
       double cb = -rr*(mp.sa + mp.sd*dth);
-      for (int k = 0; k < 6; k++) {
-        double sm = nu*(ca*s.sig[k] + cb*t.sig[k]);
-        smix[k] += sm;
-        psig[k] -= nu*s.sig[k] + sm;
-      }
+      if (scheme == FIRST)
+        for (int k = 0; k < 6; k++) {
+          double sm = nu*(ca*s.sig[k] + cb*t.sig[k]);
+          smix[k] += sm;
+          psig[k] -= nu*s.sig[k] + sm;
+        }
       smat[a][a] += nu*(1.0 + ca);
       smat[a][b] += nu*cb;
 
@@ -911,11 +912,13 @@ void CollideFP::mix_production(int icell)
       hmat[a][b] += hb;
       wmat[a][a] += wa;
       wmat[a][b] += wb;
-      for (int i = 0; i < 3; i++)
-        pheat[i] -= ha*s.hred[i] + hb*t.hred[i] + wa*s.r1[i] + wb*t.r1[i];
+      if (scheme == FIRST)
+        for (int i = 0; i < 3; i++)
+          pheat[i] -= ha*s.hred[i] + hb*t.hred[i] + wa*s.r1[i] + wb*t.r1[i];
     }
 
     for (int i = 0; i < 3; i++) s.kheat[i] = kheat[i];
+    if (scheme != FIRST) continue;
     for (int k = 0; k < 6; k++) {
       s.psig[k] = psig[k];
       s.smix[k] = smix[k];
@@ -1141,8 +1144,9 @@ void CollideFP::mix_production(int icell)
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
     if (s.np == 0) continue;
-    s.ptrmix = 3.0*s.rho*s.rgas*s.dthat/s.dte;
     s.qstep = qfrac*s.ndens;
+    if (usp) continue;
+    s.ptrmix = 3.0*s.rho*s.rgas*s.dthat/s.dte;
     s.qint = s.qstep/s.dte;
     s.ptr = s.ptrmix + 2.0*s.qint;
     for (int i = 0; i < 3; i++)
@@ -1398,9 +1402,10 @@ void CollideFP::mix_stress_trap()
     for (int b = 0; b < nmix; b++) {
       MixSpecies &t = msp[b];
       if (t.np == 0) continue;
-      double k = pow(t.rgas/s.rgas,1.5)*s.np/t.np;
+      double rr = t.rgas/s.rgas;
+      double k = rr*sqrt(rr)*s.np/t.np;
       double f = ok ? r[6+b]*t.rho/s.rho : ((a == b) ? 1.0 : 0.0);
-      double st = 5.0*tstep[a*nmix+b]*s.rgas/t.rgas + 4.0*f;
+      double st = 5.0*tstep[a*nmix+b]/rr + 4.0*f;
       sumv += st*k*t.np*t.qm;
       sumu += st*k*(ustep[a*nmix+b] - t.np*t.qm);
     }
@@ -1432,8 +1437,6 @@ void CollideFP::mix_heat_trap()
   double dt = update->dt;
   double qdt = 0.25*dt;
 
-  for (int a = 0; a < nmix; a++) msp[a].mtrapok = 1;
-
   for (int a = 0; a < nmix; a++)
     for (int b = 0; b < nmix; b++) {
       double v = (a == b) ? 1.0 : 0.0;
@@ -1441,55 +1444,50 @@ void CollideFP::mix_heat_trap()
       fricmat[a*nmix+b] = v;
     }
 
-  // raq = factor of the third moment of the species by its own old one, for
-  //   the decay factor alpha of mix_coeffs_usp()
+  // right-hand sides: the matrix of the old moments, for raq, the factor of
+  //   the third moment of the species by its own old one in the decay factor
+  //   alpha of mix_coeffs_usp(), then the 3 components of the moment
 
-  double *x = &multirhs[0];
-  for (int k = 0; k < nmix*nmix; k++) {
-    fricwork[k] = fricmat[k];
-    x[k] = ((k % (nmix+1)) ? 0.0 : 2.0) - fricmat[k];
+  int nrhs = nmix + 3;
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    double *r = &multirhs[a*nrhs];
+    for (int b = 0; b < nmix; b++)
+      r[b] = ((a == b) ? 2.0 : 0.0) - fricmat[a*nmix+b];
+    for (int i = 0; i < 3; i++) {
+      s.mtrap[i] = s.rho*(s.r3[i][0][0] + s.r3[i][1][1] + s.r3[i][2][2]);
+      r[nmix+i] = s.np ? s.mtrap[i]/s.f3 : 0.0;
+    }
   }
-  int ok = solve_multi(nmix,nmix,fricwork,x);
-  for (int a = 0; a < nmix; a++)
-    msp[a].raq = ok ? x[a*nmix+a] : 1.0;
-
-  for (int i = 0; i < 3; i++) {
-    for (int a = 0; a < nmix; a++) {
-      MixSpecies &s = msp[a];
-      double r = 0.0;
-      if (s.np) {
-        r = s.rho*(s.r3[i][0][0] + s.r3[i][1][1] + s.r3[i][2][2])/s.f3;
-        for (int b = 0; b < nmix; b++) {
-          MixSpecies &t = msp[b];
-          if (t.np == 0) continue;
-          double mb = t.rho*(t.r3[i][0][0] + t.r3[i][1][1] + t.r3[i][2][2]) /
-            t.f3;
-          double thnew = MAX(t.theta + t.rgas*t.dthat +
-                             2.0*t.qstep/(3.0*t.rho),0.0);
-          double g = hmat[a][b]*2.5*t.rho*(t.theta*t.r1[i] +
-                                           thnew*t.unew[i]) -
-            wmat[a][b]*(t.r1[i] + t.unew[i]);
-          r += -qdt*hmat[a][b]*mb + 0.5*dt*g;
-        }
-      }
-      fricrhs[a] = r;
+  for (int b = 0; b < nmix; b++) {
+    MixSpecies &t = msp[b];
+    if (t.np == 0) continue;
+    double thnew = MAX(t.theta + t.rgas*t.dthat +
+                       2.0*t.qstep/(3.0*t.rho),0.0);
+    for (int i = 0; i < 3; i++) {
+      double mb = t.mtrap[i]/t.f3;
+      double gh = 2.5*t.rho*(t.theta*t.r1[i] + thnew*t.unew[i]);
+      double gw = t.r1[i] + t.unew[i];
+      for (int a = 0; a < nmix; a++)
+        if (msp[a].np)
+          multirhs[a*nrhs+nmix+i] += -qdt*hmat[a][b]*mb +
+            0.5*dt*(hmat[a][b]*gh - wmat[a][b]*gw);
     }
-    for (int m = 0; m < nmix*nmix; m++) fricwork[m] = fricmat[m];
-    if (!solve_linear(nmix,fricwork,fricrhs,fricsol)) {
-      for (int a = 0; a < nmix; a++) msp[a].mtrapok = 0;
-      return;
-    }
+  }
 
-    // the third moment about vmix changes by that of the gas, less the
-    //   change of 2 <vmix_j C_i C_j>, of the order of qm
+  int ok = solve_multi(nmix,nrhs,fricmat,multirhs);
 
-    for (int a = 0; a < nmix; a++) {
-      MixSpecies &s = msp[a];
-      if (s.np == 0) continue;
-      double m = s.rho*(s.r3[i][0][0] + s.r3[i][1][1] + s.r3[i][2][2]);
-      s.mtrap[i] = fricsol[a] + m*(1.0 - 1.0/s.f3 -
-                                   (1.0-s.qm)*s.dmv/s.f3);
-    }
+  // the third moment about vmix changes by that of the gas, less the
+  //   change of 2 <vmix_j C_i C_j>, of the order of qm
+
+  for (int a = 0; a < nmix; a++) {
+    MixSpecies &s = msp[a];
+    double *r = &multirhs[a*nrhs];
+    s.mtrapok = ok;
+    s.raq = ok ? r[a] : 1.0;
+    if (!ok || s.np == 0) continue;
+    double f = 1.0 - 1.0/s.f3 - (1.0-s.qm)*s.dmv/s.f3;
+    for (int i = 0; i < 3; i++) s.mtrap[i] = r[nmix+i] + f*s.mtrap[i];
   }
 }
 
@@ -1626,8 +1624,9 @@ void CollideFP::mix_coeffs_usp(MixSpecies &s)
   dq = MAX(dq,-1.0);
   dq = MIN(dq,1.0);
   double fran = 1.0;
+  double ecell = 1.5*np*s.mass*rt;
   if (s.ttr > 0.0)
-    fran = 1.0 + 0.375*s.eran*s.eran/pow(1.5*np*s.mass*rt,2.0);
+    fran = 1.0 + 0.375*s.eran*s.eran/(ecell*ecell);
   aq /= fran;
   gtar /= fran;
   double e2 = 0.0;
@@ -2800,7 +2799,7 @@ void CollideFP::nl_solve(MixSpecies &s, double *rhs, double wn,
 /* ----------------------------------------------------------------------
    solve the N x N system A X = B for NRHS right-hand sides, B row-major
      with NRHS columns, by Gaussian elimination with partial pivoting
-   A and B are overwritten, B with X
+   B is overwritten with X, A may be overwritten
    return 0 if A is singular to working precision
 ------------------------------------------------------------------------- */
 
@@ -2810,6 +2809,23 @@ int CollideFP::solve_multi(int n, int nrhs, double *a, double *b)
   for (int k = 0; k < n*n; k++) amax = MAX(amax,fabs(a[k]));
   if (amax <= 0.0) return 0;
   double tiny = 1.0e-10*amax;
+
+  // two species: the inverse of A, with the same test of the pivots
+
+  if (n == 2) {
+    double det = a[0]*a[3] - a[1]*a[2];
+    double piv = MAX(fabs(a[0]),fabs(a[2]));
+    if (piv <= tiny || fabs(det) <= tiny*piv) return 0;
+    double di = 1.0/det;
+    double i00 = a[3]*di, i01 = -a[1]*di, i10 = -a[2]*di, i11 = a[0]*di;
+    double *b0 = b, *b1 = &b[nrhs];
+    for (int j = 0; j < nrhs; j++) {
+      double x = b0[j], y = b1[j];
+      b0[j] = i00*x + i01*y;
+      b1[j] = i10*x + i11*y;
+    }
+    return 1;
+  }
 
   for (int k = 0; k < n; k++) {
     int piv = k;

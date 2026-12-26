@@ -279,8 +279,9 @@ class CollideFP : public CollideVSS {
   double **smat;                // stress production psig_a = -smat(ab) sig_b
   double **hmat,**wmat;         // heat flux production pheat_a =
                                 //   -hmat(ab) hred_b - wmat(ab) u^_b
-  double *fricmat,*fricwork;    // implicit friction matrix and copy
-  double *fricrhs,*fricsol;     // its right-hand side and solution
+  double *fricmat;              // implicit friction matrix
+  double *fricrhs,*fricsol;     // random part of a right-hand side and random
+                                //   numbers for it
   double *ustep,*tstep;         // step matrices of u^ and T^
   double *multirhs;             // several right-hand sides, then solutions
   double vmix[3];               // mixture velocity of the cell

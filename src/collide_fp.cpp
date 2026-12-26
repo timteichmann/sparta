@@ -239,7 +239,7 @@ CollideFP::CollideFP(SPARTA *sparta, int narg, char **arg) :
   mixpair = NULL;
   nupair = NULL;
   fric = texch = tdmat = smat = hmat = wmat = NULL;
-  fricmat = fricwork = fricrhs = fricsol = multirhs = NULL;
+  fricmat = fricrhs = fricsol = multirhs = NULL;
   ustep = tstep = NULL;
 
   nchan = 0;
@@ -307,7 +307,6 @@ CollideFP::~CollideFP()
   memory->destroy(hmat);
   memory->destroy(wmat);
   memory->destroy(fricmat);
-  memory->destroy(fricwork);
   memory->destroy(fricrhs);
   memory->destroy(fricsol);
   memory->destroy(multirhs);
@@ -370,7 +369,6 @@ void CollideFP::init()
     memory->destroy(hmat);
     memory->destroy(wmat);
     memory->destroy(fricmat);
-    memory->destroy(fricwork);
     memory->destroy(fricrhs);
     memory->destroy(fricsol);
     memory->destroy(multirhs);
@@ -387,7 +385,6 @@ void CollideFP::init()
     memory->create(hmat,nmix,nmix,"collide:hmat");
     memory->create(wmat,nmix,nmix,"collide:wmat");
     memory->create(fricmat,nmix*nmix,"collide:fricmat");
-    memory->create(fricwork,nmix*nmix,"collide:fricwork");
     memory->create(fricrhs,nmix,"collide:fricrhs");
     memory->create(fricsol,nmix,"collide:fricsol");
     memory->create(multirhs,nmix*(6+nmix),"collide:multirhs");
@@ -1429,12 +1426,13 @@ double CollideFP::strain_decay(double aq, double rvar, double np, double dq,
     double a2 = a*a;
     double kb = ka*(1.0-dq) - kd*e2;
     double g0 = a2 - (1.0-a2-dq-10.0/3.0*e2)*pn;
-    double d = 4.0/3.0*(3.0*np-1.0)*a2;
+    double dn = 4.0/3.0*(3.0*np-1.0);
+    double d = dn*a2;
     double f1 = ((1.0+ka)*a2-kb)*a - aq;
     double f1a = 3.0*(1.0+ka)*a2 - kb;
     double f1e = kd*a;
     double f2 = d*e2 - g0*g0 + rvar;
-    double f2a = 2.0*(d*e2/a - 2.0*g0*a*(1.0+pn));
+    double f2a = 2.0*a*(dn*e2 - 2.0*g0*(1.0+pn));
     double f2e = d - 20.0/3.0*g0*pn;
     double det = f1a*f2e - f1e*f2a;
     double de = (det > 0.0) ? (f1a*f2-f2a*f1)/det : e2;
@@ -1447,7 +1445,8 @@ double CollideFP::strain_decay(double aq, double rvar, double np, double dq,
       break;
     }
     if (a >= amax) break;
-    a = MAX(a,sqrt(MAX((ka*(1.0-dq)-kd*e2)/(1.0+ka),SMALL)));
+    double a2min = MAX((ka*(1.0-dq)-kd*e2)/(1.0+ka),SMALL);
+    if (a <= 0.0 || a*a < a2min) a = sqrt(a2min);
   }
   a = MIN(MAX(a,sqrt(SMALL)),amax);
 

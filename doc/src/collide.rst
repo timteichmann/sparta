@@ -660,10 +660,16 @@ length scales of the flow are much larger than both.  The cost of DSMC
 grows with the number of collisions in a timestep, that of the
 Fokker-Planck model hardly does.  For argon with 100 particles per cell
 on one processor, an update costs as much as one of DSMC at a timestep
-of about 0.4 mean collision times without interpolation, 0.7 with
-*interp random* and *poly 2*, and 1.2 with *poly 4*.  With 10 to 20
+of about 0.2 mean collision times without interpolation, 0.4 with
+*interp random* and *poly 2*, and 0.5 with *poly 4*.  With 10 to 20
 particles per cell, the coefficients of the cells take most of the time,
-and an update costs 2.5 to 1.5 times as much per particle.
+and an update costs 3 to 2 times as much per particle.
+
+These numbers are for *particle/reorder* 10 of the :doc:`global <global>`
+command.  With many particles per processor, reading them from memory
+takes much of the time of both methods, and less if the particles of a
+cell are stored together.  Reordering every 10 timesteps is a good choice
+for the *fp* style; the default is not to reorder.
 
 The figure and the tables compare both for heated Couette flow of argon
 between walls a distance L apart, at 273 K and 546 K and moving at 150
