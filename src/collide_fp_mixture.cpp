@@ -202,9 +202,9 @@ void CollideFP::mix_init()
 
 /* ----------------------------------------------------------------------
    particles of cell Icell sorted by mixture species into fplist, their
-     velocities, internal energies and vibrational levels in pv, erot_old,
-     evib_old, lev_old, as cell_gather() for one species,
-     the species constants and densities in msp[], and vmix
+     velocities relative to vmix, internal energies, vibrational levels and
+     positions in pv, erot_old, evib_old, lev_old, px, as cell_gather() for
+     one species, the species constants and densities in msp[], and vmix
 ------------------------------------------------------------------------- */
 
 void CollideFP::mix_sort(int icell, int np)
@@ -230,7 +230,7 @@ void CollideFP::mix_sort(int icell, int np)
   int offset = 0;
   for (int a = 0; a < nmix; a++) {
     msp[a].first = offset;
-    offset += msp[a].np;
+    offset += FPKernels::padded(msp[a].np);
     msp[a].np = 0;
   }
   for (int i = 0; i < np; i++) {
@@ -243,6 +243,8 @@ void CollideFP::mix_sort(int icell, int np)
     pv[2][m] = p->v[2];
     erot_old[m] = p->erot;
     evib_old[m] = p->evib;
+    if (interp == POLY)
+      for (int d = 0; d < 3; d++) px[d][m] = p->x[d];
   }
 
   double volume = grid->cinfo[icell].volume / grid->cinfo[icell].weight;
@@ -263,13 +265,9 @@ void CollideFP::mix_sort(int icell, int np)
     s.xirot = (rotstyle == NONE) ? 0 : species[isp].rotdof;
     s.vibflag = (vibstyle == DISCRETE && species[isp].vibdof == 2);
     s.thetav = s.vibflag ? species[isp].vibtemp[0] : 0.0;
-    double sum[3] = {0.0,0.0,0.0};
-    for (int i = 0; i < s.np; i++) {
-      int m = s.first+i;
-      sum[0] += pv[0][m];
-      sum[1] += pv[1][m];
-      sum[2] += pv[2][m];
-    }
+    double *v[3] = {&pv[0][s.first],&pv[1][s.first],&pv[2][s.first]};
+    double sum[3];
+    FPKernels::sum3(s.np,v,sum);
     for (int d = 0; d < 3; d++) mv[d] += s.mass*sum[d];
     mtot += s.np*s.mass;
     if (s.vibflag) {
@@ -281,6 +279,14 @@ void CollideFP::mix_sort(int icell, int np)
   vmix[0] = mv[0]/mtot;
   vmix[1] = mv[1]/mtot;
   vmix[2] = mv[2]/mtot;
+
+  // from here on, all velocities are relative to vmix
+
+  for (int a = 0; a < nmix; a++) {
+    int m = msp[a].first;
+    double *v[3] = {&pv[0][m],&pv[1][m],&pv[2][m]};
+    FPKernels::shift(msp[a].np,v,vmix);
+  }
 }
 
 /* ----------------------------------------------------------------------
@@ -302,11 +308,11 @@ void CollideFP::mix_moments(int icell, int np, double *crit)
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
     double sum[25];
-    mix_sums(s.first,s.np,sum);
+    double *v[3] = {&pv[0][s.first],&pv[1][s.first],&pv[2][s.first]};
+    FPKernels::moments4(s.np,v,sum);
     double *s1 = &sum[0], *s2 = &sum[3], *s3 = &sum[9], *s4 = &sum[19];
-    double serot = 0.0;
+    double serot = FPKernels::sum(s.np,&erot_old[s.first]);
     bigint slev = 0;
-    for (int m = s.first; m < s.first+s.np; m++) serot += erot_old[m];
     if (s.vibflag)
       for (int m = s.first; m < s.first+s.np; m++) slev += lev_old[m];
 
@@ -416,39 +422,6 @@ void CollideFP::mix_moments(int icell, int np, double *crit)
 
   crit[0] = rate;
   crit[1] = (lambda > 0.0) ? 1.0/lambda : 0.0;
-}
-
-/* ----------------------------------------------------------------------
-   sums over the products of the velocities C^ of the N particles from index
-     FIRST on, relative to vmix:
-   S[0-2] = C_i, S[3-8] = C_i C_j, S[9-18] = C_i C_j C_k with i <= j <= k,
-     in the order xxx,xxy,xxz,xyy,xyz,xzz,yyy,yyz,yzz,zzz, S[19-24] =
-     C^2 C_i C_j
-------------------------------------------------------------------------- */
-
-void CollideFP::mix_sums(int first, int n, double *s)
-{
-  double *vx = &pv[0][first], *vy = &pv[1][first], *vz = &pv[2][first];
-
-  double t[25];
-  for (int m = 0; m < 25; m++) t[m] = 0.0;
-
-  for (int i = 0; i < n; i++) {
-    double x = vx[i]-vmix[0], y = vy[i]-vmix[1], z = vz[i]-vmix[2];
-    double xx = x*x, yy = y*y, zz = z*z;
-    double xy = x*y, xz = x*z, yz = y*z;
-    double c2 = xx + yy + zz;
-    t[0] += x; t[1] += y; t[2] += z;
-    t[3] += xx; t[4] += yy; t[5] += zz;
-    t[6] += xy; t[7] += xz; t[8] += yz;
-    t[9] += xx*x; t[10] += xx*y; t[11] += xx*z;
-    t[12] += yy*x; t[13] += xy*z; t[14] += zz*x;
-    t[15] += yy*y; t[16] += yy*z; t[17] += zz*y; t[18] += zz*z;
-    t[19] += c2*xx; t[20] += c2*yy; t[21] += c2*zz;
-    t[22] += c2*xy; t[23] += c2*xz; t[24] += c2*yz;
-  }
-
-  for (int m = 0; m < 25; m++) s[m] = t[m];
 }
 
 /* ----------------------------------------------------------------------
@@ -2024,9 +1997,10 @@ void CollideFP::mix_internal(MixSpecies &s, double a, double b2)
   // positivity: a mode that loses more than b2 e, for which e(T^rel) = 0,
   //   takes e(T^rel) = 0 and the larger b2 = -de/e that makes its change,
   //   as the decay factor of mix_coeffs_usp(); the positivity fix of Kim
-  //   and Jun (2025a) Eq. (123) drops the exchange instead, which keeps a mode whose relaxation is much faster than
-  //   the translational one, as the rotation of a heavy species in a
-  //   light gas, from releasing the energy of Q in mix_production();
+  //   and Jun (2025a) Eq. (123) drops the exchange instead, which keeps a
+  //   mode whose relaxation is much faster than the translational one, as
+  //   the rotation of a heavy species in a light gas, from releasing the
+  //   energy of Q in mix_production();
   //   SPARTA's own choice; mix_correct() takes up a loss beyond e
   // expected means after the step e + de, in place of Kim and Jun (2025a)
   //   Eqs. (111)-(112), (114)-(115)
@@ -2084,7 +2058,7 @@ void CollideFP::mix_internal(MixSpecies &s, double a, double b2)
      nonlinear drift is centred on the means of the cell whose
      coefficients are used; this extension to mixtures is SPARTA's own, not
      part of Kim and Jun (2024b) or (2025a)
-   with polynomial interpolation, see poly_velocities_mix(); if a stencil
+   with polynomial interpolation, see poly_gather_mix(); if a stencil
      cell has fewer than that many particles of the species, it
      uses the values of its own cell; this extension of Kim, Kim and Jun
      (2024) to mixtures is SPARTA's own
@@ -2114,36 +2088,50 @@ void CollideFP::mix_advance(int icell, double *eold)
     double *vx = &pv[0][s.first], *vy = &pv[1][s.first], *vz = &pv[2][s.first];
     double *wx = &pw[0][s.first], *wy = &pw[1][s.first], *wz = &pw[2][s.first];
     double *dx = &pd[0][s.first], *dy = &pd[1][s.first], *dz = &pd[2][s.first];
-    double *er = &erot_old[s.first], *ev = &evib_old[s.first];
+    double *vs[3] = {vx,vy,vz}, *ws[3] = {wx,wy,wz};
 
     // with interpolation: minimum # of particles of the species in the
     //   cell whose coefficients are used
 
     double npmin = MAX(2,MIN(nmin,np));
 
-    // drift part of the new velocity in pd and noise in pw, for the
-    //   velocity in pv, all relative to vmix
+    // MS_C2 is the mean square of the velocities in pv, relative to vmix
+
+    etrold += 0.5*s.mass*np*b[MS_C2];
+    erotold += FPKernels::sum(np,&erot_old[s.first]);
+    evibold += FPKernels::sum(np,&evib_old[s.first]);
+
+    // decayed velocity in pv and noise in pw, for the velocity in pv, all
+    //   relative to vmix
     // Hepp's scheme, Kim and Jun (2025a) Eq. (108), or for scheme usp Kim
     //   and Jun (2025b) Eq. (14) with the alpha of mix_coeffs_usp()
-    // ewn = sum of the expected squared noise
-
-    double e = 0.0;
-    for (int i = 0; i < np; i++) {
-      vx[i] -= vmix[0];
-      vy[i] -= vmix[1];
-      vz[i] -= vmix[2];
-      e += vx[i]*vx[i] + vy[i]*vy[i] + vz[i]*vz[i];
-      erotold += er[i];
-      evibold += ev[i];
-    }
-    etrold += 0.5*s.mass*e;
+    // scheme usp: with the random strain and map of the own cell and the
+    //   drift of usp_drift(); the noise is added in mix_correct()
+    // ed = sum of the squared velocities after the drift of the coefficients,
+    //   without the random strain, the map and the drift of usp_drift(), ewn =
+    //   sum of the expected squared noise
 
     double ea = b[MS_A], eb = b[MS_B];
-    double ewn = 0.0;
+    double ed = 0.0, ewn = 0.0;
     int perpart = 0;
+    double *em = &t[MT_EM], *u = &t[MT_U], *gd = &t[MT_GD];
+    double c2 = t[MT_C2];
+
+    // nonlinear drift of the own cell, scheme first, in pd
+
+    int nl = (interp != RANDOM && b[MS_NL] > 0.0);
+    if (nl)
+      for (int i = 0; i < np; i++) {
+        double ch[3] = {vx[i],vy[i],vz[i]};
+        double d[3];
+        mix_drift(b,ch,d);
+        dx[i] = b[MS_FN]*d[0];
+        dy[i] = b[MS_FN]*d[1];
+        dz[i] = b[MS_FN]*d[2];
+      }
 
     if (interp == RANDOM) {
-      perpart = internal;
+      perpart = 2;
       for (int i = 0; i < np; i++) {
         double *c = cown;
         int jcell = target_cell(icell,particles[fplist[s.first+i]].x);
@@ -2153,14 +2141,14 @@ void CollideFP::mix_advance(int icell, double *eold)
         double u0 = c[MH_VX]-vmix[0], u1 = c[MH_VY]-vmix[1],
           u2 = c[MH_VZ]-vmix[2];
         double ch[3] = {vx[i]-u0,vy[i]-u1,vz[i]-u2};
-        double nl[3] = {0.0,0.0,0.0};
-        if (bj[MS_NL] > 0.0) mix_drift(bj,ch,nl);
+        double d[3] = {0.0,0.0,0.0};
+        if (bj[MS_NL] > 0.0) mix_drift(bj,ch,d);
         double *r1 = &bj[MS_R1];
         double *unew = &bj[MS_UNEW];
         double aj = bj[MS_A];
-        dx[i] = u0 + unew[0] + aj*(ch[0]-r1[0]) + bj[MS_FN]*nl[0];
-        dy[i] = u1 + unew[1] + aj*(ch[1]-r1[1]) + bj[MS_FN]*nl[1];
-        dz[i] = u2 + unew[2] + aj*(ch[2]-r1[2]) + bj[MS_FN]*nl[2];
+        dx[i] = u0 + unew[0] + aj*(ch[0]-r1[0]) + bj[MS_FN]*d[0];
+        dy[i] = u1 + unew[1] + aj*(ch[1]-r1[1]) + bj[MS_FN]*d[1];
+        dz[i] = u2 + unew[2] + aj*(ch[2]-r1[2]) + bj[MS_FN]*d[2];
         double g0 = bj[MS_B]*rng->gaussian();
         double g1 = bj[MS_B]*rng->gaussian();
         double g2 = bj[MS_B]*rng->gaussian();
@@ -2171,7 +2159,7 @@ void CollideFP::mix_advance(int icell, double *eold)
         double ll = 0.0;
         for (int k = 0; k < 6; k++) ll += l[k]*l[k];
         ewn += bj[MS_B]*bj[MS_B]*ll;
-        if (perpart) {
+        if (internal) {
           int m = s.first + i;
           pint[0][m] = bj[MS_KTROT];
           pint[1][m] = bj[MS_QVIB];
@@ -2181,48 +2169,76 @@ void CollideFP::mix_advance(int icell, double *eold)
         }
       }
 
-    } else {
-
-      // values of the own cell
-
-      double *r1 = &b[MS_R1];
-      double *unew = &b[MS_UNEW];
-      double u0 = unew[0]-ea*r1[0], u1 = unew[1]-ea*r1[1],
-        u2 = unew[2]-ea*r1[2];
       for (int i = 0; i < np; i++) {
-        dx[i] = u0 + ea*vx[i];
-        dy[i] = u1 + ea*vy[i];
-        dz[i] = u2 + ea*vz[i];
+        double x = vx[i]-u[0], y = vy[i]-u[1], z = vz[i]-u[2];
+        double d2 = x*x + y*y + z*z - c2;
+        ed += dx[i]*dx[i] + dy[i]*dy[i] + dz[i]*dz[i];
+        vx[i] = dx[i] + em[0]*x + em[1]*y + em[2]*z + gd[0]*d2;
+        vy[i] = dy[i] + em[3]*x + em[4]*y + em[5]*z + gd[1]*d2;
+        vz[i] = dz[i] + em[6]*x + em[7]*y + em[8]*z + gd[2]*d2;
       }
-      if (b[MS_NL] > 0.0)
-        for (int i = 0; i < np; i++) {
-          double ch[3] = {vx[i],vy[i],vz[i]};
-          double nl[3];
-          mix_drift(b,ch,nl);
-          dx[i] += b[MS_FN]*nl[0];
-          dy[i] += b[MS_FN]*nl[1];
-          dz[i] += b[MS_FN]*nl[2];
-        }
+      FPKernels::sums(np,vs,ws,s.sums);
 
+    } else {
       rng->gaussian(np,wx);
       rng->gaussian(np,wy);
       rng->gaussian(np,wz);
 
+      double *r1 = &b[MS_R1];
+      double *unew = &b[MS_UNEW];
+      FPKernels::PolyUpdate p;
+      FPKernels::Update &up = p.u;
+      for (int i = 0; i < 3; i++) {
+        up.uref[i] = u[i];
+        up.gd[i] = gd[i];
+      }
+      for (int k = 0; k < 9; k++) up.map[k] = em[k];
+      up.c2 = c2;
+
       if (interp == POLY && poly_gather_mix(icell,boff,npmin)) {
+
+        // the mean velocity of the species before and after the step, tau
+        //   D_ij and the relaxation targets k T~_rot and q_vib are those at
+        //   the particle position, the other coefficients those of the own
+        //   cell, as for a single species
+        // the own cell's velocities and tau D_ij if tau D_ij is not positive
+        //   definite, its target if that is negative or the own cell's is
+        //   0, as when mix_internal() drains the mode with enlarged decay
+        //   factors of the own cell; SPARTA's own choices
+
+        for (int q = 0; q < FPKernels::NPQ; q++) p.poly[q] = polyc[q];
+        poly_setup(icell,internal,p);
+        p.a = ea;
+        p.b = eb;
+        for (int i = 0; i < 3; i++) {
+          up.shift[i] = -(1.0-ea)*vmix[i];
+          p.ushift[i] = unew[i] - ea*r1[i];
+        }
+        for (int k = 0; k < 6; k++) up.chol[k] = b[MS_CHOL+k];
+        p.ktr = b[MS_KTROT];
+        p.qvib = b[MS_QVIB];
+        p.fixed = 1;
         perpart = internal;
-        poly_velocities_mix(icell,s,b,ewn);
+        double *x[3] = {&px[0][s.first],&px[1][s.first],&px[2][s.first]};
+        FPKernels::update_poly(np,x,vs,ws,p,&pint[0][s.first],
+                               &pint[1][s.first],ed,ewn,s.sums);
       } else {
-        double l[6];
+
+        // u0 + a C = u0 + a uref + a (C - uref); r1 = mean of C
+
+        double r2 = 0.0, un2 = 0.0;
+        for (int i = 0; i < 3; i++) {
+          up.shift[i] = unew[i] - ea*r1[i] + ea*u[i];
+          up.map[4*i] += ea;
+          r2 += r1[i]*r1[i];
+          un2 += unew[i]*unew[i];
+        }
         for (int k = 0; k < 6; k++) {
-          l[k] = eb*b[MS_CHOL+k];
-          ewn += np*l[k]*l[k];
+          up.chol[k] = eb*b[MS_CHOL+k];
+          ewn += np*up.chol[k]*up.chol[k];
         }
-        for (int i = 0; i < np; i++) {
-          double g0 = wx[i], g1 = wy[i], g2 = wz[i];
-          wx[i] = l[0]*g0;
-          wy[i] = l[1]*g0 + l[2]*g1;
-          wz[i] = l[3]*g0 + l[4]*g1 + l[5]*g2;
-        }
+        ed = np*(un2 + ea*ea*MAX(b[MS_C2]-r2,0.0));
+        FPKernels::update(np,vs,ws,up,s.sums);
       }
     }
 
@@ -2232,39 +2248,33 @@ void CollideFP::mix_advance(int icell, double *eold)
     //   random strain and map, estr, so that the small energy of the
     //   drift gd and the random one of the strain do not heat the species
 
-    e = 0.0;
-    for (int i = 0; i < np; i++)
-      e += dx[i]*dx[i] + dy[i]*dy[i] + dz[i]*dz[i];
-    s.etrexp = 0.5*s.mass*(e+ewn);
-
-    // scheme usp: the random strain and map of the own cell and the drift of
-    //   usp_drift(); the noise is added in mix_correct()
-
-    if (usp) {
-      s.etrexp += np*t[MT_ESTR];
-      double *em = &t[MT_EM], *u = &t[MT_U], *gd = &t[MT_GD];
-      double c2 = t[MT_C2];
-      for (int i = 0; i < np; i++) {
-        double x = vx[i]-u[0], y = vy[i]-u[1], z = vz[i]-u[2];
-        double d2 = x*x + y*y + z*z - c2;
-        vx[i] = dx[i] + em[0]*x + em[1]*y + em[2]*z + gd[0]*d2;
-        vy[i] = dy[i] + em[3]*x + em[4]*y + em[5]*z + gd[1]*d2;
-        vz[i] = dz[i] + em[6]*x + em[7]*y + em[8]*z + gd[2]*d2;
+    if (!usp) {
+      if (nl) {
+        ed = 0.0;
+        for (int i = 0; i < np; i++) {
+          vx[i] += dx[i];
+          vy[i] += dy[i];
+          vz[i] += dz[i];
+          ed += vx[i]*vx[i] + vy[i]*vy[i] + vz[i]*vz[i];
+        }
       }
-    } else
       for (int i = 0; i < np; i++) {
-        vx[i] = dx[i] + wx[i];
-        vy[i] = dy[i] + wy[i];
-        vz[i] = dz[i] + wz[i];
+        vx[i] += wx[i];
+        vy[i] += wy[i];
+        vz[i] += wz[i];
       }
+    }
+    s.etrexp = 0.5*s.mass*(ed+ewn);
+    if (usp) s.etrexp += np*t[MT_ESTR];
 
     // internal modes, the vibrational levels from the exact solution of the
     //   master equation with the rates of Kim and Jun (2025a) Eqs. (69), (82),
     //   or the relaxed fraction of mix_internal() for a mode at its limit
 
+    s.erotsum = 0.0;
     if (internal)
-      fp_internal(s.first,np,s.xirot,s.vibflag,perpart,b[MS_KTROT],b[MS_QVIB],
-                  b[MS_AROT],b[MS_BROT],b[MS_B2VIB]);
+      s.erotsum = fp_internal(s.first,np,s.xirot,s.vibflag,perpart,b[MS_KTROT],
+                              b[MS_QVIB],b[MS_AROT],b[MS_BROT],b[MS_B2VIB]);
   }
 
   eold[0] = etrold;
@@ -2287,67 +2297,6 @@ void CollideFP::mix_drift(double *b, double *ch, double *nl)
   for (int i = 0; i < 3; i++)
     nl[i] = chi[SYM[i][0]]*dc[0] + chi[SYM[i][1]]*dc[1] +
       chi[SYM[i][2]]*dc[2] + gam[i]*ds;
-}
-
-/* ----------------------------------------------------------------------
-   changes of pd, pw and EWN of mix_advance() with polynomial
-     interpolation, for species S of cell Icell with the polynomials of
-     poly_gather_mix(), and the targets of its internal modes in pint
-   the mean velocity of the species before and after the step, tau D_ij and
-     the relaxation targets k T~_rot and q_vib are those at the particle
-     position, the other coefficients those of the own cell B, as for
-     a single species
-   the own cell's velocities and tau D_ij if tau D_ij is not positive
-     definite, its target if that is negative or the own cell's is 0, as
-     when mix_internal() drains the mode with enlarged decay factors of the
-     own cell; SPARTA's own choices
-------------------------------------------------------------------------- */
-
-void CollideFP::poly_velocities_mix(int icell, MixSpecies &s, double *b,
-                                    double &ewn)
-{
-  Particle::OnePart *particles = particle->particles;
-  double ea = b[MS_A], eb = b[MS_B];
-  int internal = (s.xirot || s.vibflag);
-  double *x[NBLOCK];
-  double val[NPOLYMAX][NBLOCK];
-  double l[6];
-
-  for (int m = s.first; m < s.first+s.np; m += NBLOCK) {
-    int n = MIN(NBLOCK,s.first+s.np-m);
-    for (int i = 0; i < n; i++) x[i] = particles[fplist[m+i]].x;
-    poly_eval(icell,n,x,internal ? NPOLYMAX : NPOLYMAX-2,val);
-
-    for (int i = 0; i < n; i++) {
-      double lam[6];
-      for (int k = 0; k < 6; k++) lam[k] = val[6+k][i];
-      if (cholesky3(lam,l)) {
-        for (int d = 0; d < 3; d++)
-          pd[d][m+i] += (val[3+d][i]-vmix[d]-b[MS_UNEW+d]) -
-            ea*(val[d][i]-vmix[d]-b[MS_R1+d]);
-      } else
-        for (int k = 0; k < 6; k++) l[k] = b[MS_CHOL+k];
-
-      double g0 = eb*pw[0][m+i], g1 = eb*pw[1][m+i], g2 = eb*pw[2][m+i];
-      pw[0][m+i] = l[0]*g0;
-      pw[1][m+i] = l[1]*g0 + l[2]*g1;
-      pw[2][m+i] = l[3]*g0 + l[4]*g1 + l[5]*g2;
-      double ll = 0.0;
-      for (int k = 0; k < 6; k++) ll += l[k]*l[k];
-      ewn += eb*eb*ll;
-    }
-
-    if (!internal) continue;
-    for (int i = 0; i < n; i++) {
-      double q = qvib_from_level(val[13][i]);
-      pint[0][m+i] = (b[MS_KTROT] > 0.0 && val[12][i] >= 0.0) ?
-        val[12][i] : b[MS_KTROT];
-      pint[1][m+i] = (b[MS_QVIB] > 0.0 && q >= 0.0) ? q : b[MS_QVIB];
-      pint[2][m+i] = b[MS_AROT];
-      pint[3][m+i] = b[MS_BROT];
-      pint[4][m+i] = b[MS_B2VIB];
-    }
-  }
 }
 
 /* ----------------------------------------------------------------------
@@ -2384,15 +2333,13 @@ void CollideFP::mix_correct(double *eold)
 
     s.frot = 1.0;
     if (s.xirot) {
-      double esum = 0.0;
-      for (int m = s.first; m < m2; m++) esum += erot_new[m];
+      double esum = s.erotsum;
       double target = s.np*s.erotexp;
       if (esum > 0.0) {
         s.frot = target/esum;
         erotnew += target;
       } else erotnew += esum;
-    } else
-      for (int m = s.first; m < m2; m++) erotnew += erot_old[m];
+    } else erotnew += FPKernels::sum(s.np,&erot_old[s.first]);
 
     if (s.vibflag) {
       int itotal = 0;
@@ -2416,8 +2363,7 @@ void CollideFP::mix_correct(double *eold)
       evibnew += itotal*(boltz*s.thetav);
       if (scheme == USP)
         erandom += (itotal - s.np*(s.levexp+s.levran))*(boltz*s.thetav);
-    } else
-      for (int m = s.first; m < m2; m++) evibnew += evib_old[m];
+    } else evibnew += FPKernels::sum(s.np,&evib_old[s.first]);
   }
 
   // translation of each species: its thermal velocities, relative to
@@ -2479,15 +2425,15 @@ void CollideFP::mix_correct(double *eold)
   double mv[3] = {0.0,0.0,0.0}, mtot = 0.0, etrstar = 0.0;
   for (int a = 0; a < nmix; a++) {
     MixSpecies &s = msp[a];
-    double t[3] = {0.0,0.0,0.0}, e = 0.0;
-    for (int m = s.first; m < s.first+s.np; m++) {
-      double x = pv[0][m], y = pv[1][m], z = pv[2][m];
-      t[0] += x; t[1] += y; t[2] += z;
-      e += x*x + y*y + z*z;
+    if (s.np == 0) continue;
+    if (scheme != USP) {
+      double *v[3] = {&pv[0][s.first],&pv[1][s.first],&pv[2][s.first]};
+      double zero[3] = {0.0,0.0,0.0};
+      FPKernels::combine(s.np,v,v,zero,1.0,0.0,s.vsum);
     }
-    for (int d = 0; d < 3; d++) mv[d] += s.mass*t[d];
+    for (int d = 0; d < 3; d++) mv[d] += s.mass*s.vsum[d];
     mtot += s.mass*s.np;
-    etrstar += 0.5*s.mass*e;
+    etrstar += 0.5*s.mass*s.vsum[3];
   }
   double vstar[3] = {mv[0]/mtot, mv[1]/mtot, mv[2]/mtot};
   double estar = 0.5*(mv[0]*vstar[0] + mv[1]*vstar[1] + mv[2]*vstar[2]);
@@ -2552,8 +2498,9 @@ void CollideFP::mix_correct_usp()
       v[d] = &pv[d][s.first];
       w[d] = &pw[d][s.first];
     }
-    double sv[3],sw[3],svv,svw,sww;
-    fp_sums(s.np,v,w,sv,sw,svv,svw,sww);
+    double sv[3],sw[3];
+    fp_center(s.np,s.sums,sv,sw);
+    double svv = s.sums.vv, svw = s.sums.vw, sww = s.sums.ww;
 
     // c2 = sum of the squared thermal velocities after the step
     // a target that is not positive is left to the correction of the cell
@@ -2589,11 +2536,10 @@ void CollideFP::mix_correct_usp()
       }
     }
 
-    for (int d = 0; d < 3; d++) {
-      double u = sv[d]*(1.0-fv) + s.uran[d] - fw*sw[d];
-      double *vd = v[d], *wd = w[d];
-      for (int n = 0; n < s.np; n++) vd[n] = u + fv*vd[n] + fw*wd[n];
-    }
+    double u[3];
+    for (int d = 0; d < 3; d++)
+      u[d] = sv[d]*(1.0-fv) + s.uran[d] - fw*sw[d];
+    FPKernels::combine(s.np,v,w,u,fv,fw,s.vsum);
   }
 }
 

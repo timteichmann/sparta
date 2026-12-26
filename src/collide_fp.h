@@ -23,6 +23,7 @@ CollideStyle(fp,CollideFP)
 
 #include "collide_vss.h"
 #include "particle.h"
+#include "collide_fp_kernels.h"
 
 namespace SPARTA_NS {
 
@@ -107,14 +108,17 @@ class CollideFP : public CollideVSS {
   int *listend;         // per owned cell: end of its indices in partlist,
                         //   -1 if its linked list has changed since
   int *celllist;        // indices of a cell with a changed list
-  enum{NPARRAY=16};
-  double *pblock;       // the following arrays
+  enum{NPARRAY=21};
+  double *pblock;       // the following arrays; those of a species start at
+                        //   a multiple of FPKernels::NLANE
   double *pv[3];        // velocities, one array per component
   double *pw[3];        // their noise
   double *erot_new;     // rotational energies after the update
   int *lev_new;         // vibrational levels after it
-  double *gran;         // Gaussian random numbers
-  double *pd[3];        // drift part of the new velocities, mixture model
+  double *gran;         // Gaussian random numbers, for up to 3 variables
+  double *pd[3];        // drift part of the new velocities, interp random
+                        //   and scheme first of the mixture model
+  double *px[3];        // positions, for interp poly
   double *pint[5];      // coefficients of the internal modes per particle,
                         //   k T_rot^rel, q_vib, a and b of rotation, b^2
                         //   of vibration
@@ -164,6 +168,11 @@ class CollideFP : public CollideVSS {
     double estr;                // energy of em per particle
     double pth[6];              // <C~_i C~_j> after the step
     double frot;                // scaling of the rotational energies
+    double erotsum;             // sum of these after the update
+    FPKernels::Sums sums;       // of the decayed velocities and the noise,
+                                //   scheme usp
+    double vsum[4];             // sums of the velocities after the step and
+                                //   of their squares
     double taurot,tauvib;       // internal relaxation times
     double crot,cvib;           // internal heat capacities
     double trot,tvib;           // internal temperatures
@@ -299,10 +308,8 @@ class CollideFP : public CollideVSS {
               double &, double *);
   void usp_drift(MixSpecies &, double, double, double *);
   void mix_nonlinear(MixSpecies &);
-  void mix_sums(int, int, double *);
   void mix_advance(int, double *);
   void mix_drift(double *, double *, double *);
-  void poly_velocities_mix(int, MixSpecies &, double *, double &);
   void mix_correct(double *);
   void mix_correct_usp();
   void explicit_part(double **, double, int, double *);
@@ -417,8 +424,7 @@ class CollideFP : public CollideVSS {
   double pwt[2][5][5][5]; // weights of order 2 (0) and 4 (1):
                           //   w_r(xi) = sum_k pwt[.][m][k][r] xi^k for the
                           //   window starting at offset m - order
-  enum{NPOLYMAX=14};    // most values reconstructed
-  enum{NBLOCK=32};      // # of particles treated at once
+  enum{NPOLYMAX=12};    // most values reconstructed
   double polyval[125*NPOLYMAX];  // values of the stencil cells of the current
                         //   cell, cell by cell
   double polywork[125*NPOLYMAX];
@@ -480,11 +486,10 @@ class CollideFP : public CollideVSS {
   double positive_random(double, double, double);
   int limit_exchange(double, double &, double &);
   void fp_update_cell(int, int);
-  void fp_velocities(int, int, double *, double *, int);
-  void fp_internal(int, int, int, int, int, double, double, double, double,
-                   double);
-  void fp_sums(int, double **, double **, double *, double *,
-               double &, double &, double &);
+  int fp_velocities(int, int, double *, double *, int, FPKernels::Sums &);
+  double fp_internal(int, int, int, int, int, double, double, double, double,
+                     double);
+  void fp_center(int, FPKernels::Sums &, double *, double *);
   int fix_quanta(int, int *, int, int);
   int target_cell(int, double *);
   void ghost_exchange();
@@ -499,9 +504,7 @@ class CollideFP : public CollideVSS {
   void poly_transform(int, int);
   int poly_gather(int, int);
   int poly_gather_mix(int, int, double);
-  void poly_eval(int, int, double **, int, double (*)[NBLOCK]);
-  void poly_velocities(int, int, double *, int);
-  double qvib_from_level(double);
+  void poly_setup(int, int, FPKernels::PolyUpdate &);
 
   double evib_level(double, double);
   double tvib_from_level(double, double);
