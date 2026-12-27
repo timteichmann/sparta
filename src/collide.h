@@ -68,6 +68,13 @@ class Collide : protected Pointers {
   int npmax;          // max # of particles in plist
   int *plist;         // list of particle indices for the entire cell
 
+  enum{NAHEAD=16};    // distance to look ahead in partlist
+  enum{NBATCH=4096};  // # of particles and max # of cells in a batch
+  int batchfirst,batchend;   // cells of the batch: batchfirst to batchend-1
+  int maxpartlist;    // allocated size of partlist, without NAHEAD
+  int *partlist;      // particle indices of a batch of cells, cell by cell
+  int *cellfirst;     // index in partlist of 1st particle, per batch cell
+
   int subcellflag;    // 1 if transient subcell method is enabled
 
   // transient subcell method data structs, used per grid cell
@@ -198,6 +205,7 @@ class Collide : protected Pointers {
 
   void grow_percell(int);
 
+  void list_particles(int);
   int find_nn(int, int);
   int find_nn_group(int, int *, int, int *, int *, int *, int *);
   void realloc_nn(int, int *&);

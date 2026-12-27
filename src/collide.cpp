@@ -39,8 +39,19 @@ enum{PKEEP,PINSERT,PDONE,PDISCARD,PENTRY,PEXIT,PSURF};   // several files
 #define DELTAGRID 1000            // must be bigger than split cells per cell
 #define DELTADELETE 1024
 #define DELTAELECTRON 128
+#define NLIST 8                   // # of linked lists followed at once
 
 #define BIG 1.0e20
+
+// request the state of a particle from memory before it is needed
+
+static inline void prefetch_particle(const Particle::OnePart *p)
+{
+#ifdef __GNUC__
+  __builtin_prefetch(p,1);
+  __builtin_prefetch(&p->evib,1);
+#endif
+}
 
 // return 1 if two particles are at the same point, e.g. a clone and its original
 
@@ -69,6 +80,8 @@ Collide::Collide(SPARTA *sparta, int, char **arg) : Pointers(sparta)
 
   npmax = 0;
   plist = NULL;
+  maxpartlist = 0;
+  partlist = cellfirst = NULL;
   p2g = NULL;
 
   subcellflag = 0;
@@ -136,6 +149,8 @@ Collide::~Collide()
   delete random;
 
   memory->destroy(plist);
+  memory->destroy(partlist);
+  memory->destroy(cellfirst);
   memory->destroy(p2g);
 
   memory->destroy(subcell_id);
@@ -444,6 +459,8 @@ void Collide::collisions()
   ncollide_one = nattempt_one = nreact_one = 0;
   ndelete = 0;
 
+  batchfirst = batchend = 0;
+
   // perform collisions:
   // variant for ambipolar approximation or not
   // variant for subcell flag or not (subcell requires a single group)
@@ -503,12 +520,82 @@ void Collide::collisions()
 }
 
 /* ----------------------------------------------------------------------
+   partlist = indices of the particles in a batch of cells, starting with
+     icell, cell by cell, in the order of the linked lists built by
+     Particle::sort()
+   the batch ends with the cell that brings it to NBATCH particles, or after
+     NBATCH cells, so its memory does not grow with the number of particles
+   the next entry of a linked list is only known once the last one was read
+     from memory, so follow the lists of NLIST cells at the same time
+   the last particle is followed by NAHEAD entries of 0, a valid index, so
+     that a loop over the list can look ahead without a test
+------------------------------------------------------------------------- */
+
+void Collide::list_particles(int icell)
+{
+  Grid::ChildInfo *cinfo = grid->cinfo;
+  int *next = particle->next;
+
+  if (!cellfirst) memory->create(cellfirst,NBATCH,"collide:cellfirst");
+
+  int n = 0;
+  batchfirst = batchend = icell;
+  while (batchend < nglocal && n < NBATCH && batchend-batchfirst < NBATCH) {
+    cellfirst[batchend-batchfirst] = n;
+    n += cinfo[batchend].count;
+    batchend++;
+  }
+
+  if (n > maxpartlist) {
+    maxpartlist = n + DELTAPART;
+    memory->destroy(partlist);
+    memory->create(partlist,maxpartlist+NAHEAD,"collide:partlist");
+  }
+
+  // for each of the nlist lists being followed:
+  //   current = next particle, *end = where to store it
+
+  int current[NLIST];
+  int *end[NLIST];
+  int nlist = 0;
+
+  while (1) {
+    while (nlist < NLIST && icell < batchend) {
+      if (cinfo[icell].count) {
+        current[nlist] = cinfo[icell].first;
+        end[nlist++] = &partlist[cellfirst[icell-batchfirst]];
+      }
+      icell++;
+    }
+    if (nlist == 0) break;
+
+    // one step along each list, the last list replaces one that has ended
+
+    int full = nlist;
+    while (nlist == full)
+      for (int k = 0; k < nlist; k++) {
+        int ip = current[k];
+        *end[k]++ = ip;
+        current[k] = next[ip];
+        if (current[k] < 0) {
+          nlist--;
+          current[k] = current[nlist];
+          end[k] = end[nlist];
+          k--;
+        }
+      }
+  }
+
+  for (int i = 0; i < NAHEAD; i++) partlist[n+i] = 0;
+}
+
+/* ----------------------------------------------------------------------
    NTC algorithm for a single group
 ------------------------------------------------------------------------- */
 
 template < int NEARCP, int GASTALLY > void Collide::collisions_one()
 {
-  int i,j,k,m,n,ip,np;
+  int i,j,k,m,n,np;
   int nattempt,reactflag;
   double attempt,volume;
   Particle::OnePart iorig,jorig;
@@ -519,18 +606,17 @@ template < int NEARCP, int GASTALLY > void Collide::collisions_one()
   Grid::ChildInfo *cinfo = grid->cinfo;
 
   Particle::OnePart *particles = particle->particles;
-  int *next = particle->next;
 
   for (int icell = 0; icell < nglocal; icell++) {
     np = cinfo[icell].count;
     if (np <= 1) continue;
+    if (icell >= batchend) list_particles(icell);
 
     if (NEARCP) {
       if (np > max_nn) realloc_nn(np,nn_last_partner);
       memset(nn_last_partner,0,np*sizeof(int));
     }
 
-    ip = cinfo[icell].first;
     volume = cinfo[icell].volume / cinfo[icell].weight;
     if (volume == 0.0) error->one(FLERR,"Collision cell volume is zero");
 
@@ -542,11 +628,7 @@ template < int NEARCP, int GASTALLY > void Collide::collisions_one()
       memory->create(plist,npmax,"collide:plist");
     }
 
-    n = 0;
-    while (ip >= 0) {
-      plist[n++] = ip;
-      ip = next[ip];
-    }
+    memcpy(plist,&partlist[cellfirst[icell-batchfirst]],np*sizeof(int));
 
     // attempt = exact collision attempt count for all particles in cell
     // nattempt = rounded attempt with RN
@@ -557,6 +639,15 @@ template < int NEARCP, int GASTALLY > void Collide::collisions_one()
 
     if (!nattempt) continue;
     nattempt_one += nattempt;
+
+    // request all particles from memory if the attempts read many of them,
+    //   since they read them one after the other
+    // an attempt reads 2 particles, with nearcp I and up to nearlimit others
+
+    double nread = 2.0*nattempt;
+    if (NEARCP) nread = (1.0 + MIN(nearlimit,np-1)) * nattempt;
+    if (2.0*nread > np)
+      for (n = 0; n < np; n++) prefetch_particle(&particles[plist[n]]);
 
     // perform collisions
     // select random pair of particles, cannot be same
@@ -669,7 +760,7 @@ template < int NEARCP, int GASTALLY > void Collide::collisions_one()
 
 template < int DIM, int GASTALLY > void Collide::collisions_one_subcell()
 {
-  int i,j,k,m,n,ip,np;
+  int i,j,k,m,n,np;
   int nattempt,reactflag;
   double attempt,volume;
   Particle::OnePart iorig,jorig;
@@ -687,13 +778,12 @@ template < int DIM, int GASTALLY > void Collide::collisions_one_subcell()
   Grid::ChildCell *cells = grid->cells;
 
   Particle::OnePart *particles = particle->particles;
-  int *next = particle->next;
 
   for (int icell = 0; icell < nglocal; icell++) {
     np = cinfo[icell].count;
     if (np <= 1) continue;
+    if (icell >= batchend) list_particles(icell);
 
-    ip = cinfo[icell].first;
     volume = cinfo[icell].volume / cinfo[icell].weight;
     if (volume == 0.0) error->one(FLERR,"Collision cell volume is zero");
 
@@ -721,11 +811,7 @@ template < int DIM, int GASTALLY > void Collide::collisions_one_subcell()
     if (np > max_nn) realloc_nn(np,nn_last_partner);
     memset(nn_last_partner,0,np*sizeof(int));
 
-    n = 0;
-    while (ip >= 0) {
-      plist[n++] = ip;
-      ip = next[ip];
-    }
+    memcpy(plist,&partlist[cellfirst[icell-batchfirst]],np*sizeof(int));
 
     // attempt = exact collision attempt count for all particles in cell
     // nattempt = rounded attempt with RN
@@ -753,6 +839,7 @@ template < int DIM, int GASTALLY > void Collide::collisions_one_subcell()
     if (DIM == 3) ood[2] = nsub / (cells[icell].hi[2] - lo[2]);
     else ood[2] = 0.0;
 
+    for (n = 0; n < np; n++) prefetch_particle(&particles[plist[n]]);
     subcell_rebin(DIM,np,nsub,lo,ood);
 
     // perform collisions
@@ -1199,7 +1286,7 @@ template < int NEARCP, int GASTALLY > void Collide::collisions_group()
   int i,j,k,m,n,ii,jj,ip,np,isp,ng;
   int pindex,ipair,igroup,jgroup,newgroup,ngmax;
   int nattempt,reactflag;
-  int *ni,*nj,*ilist,*jlist;
+  int *ni,*nj,*ilist,*jlist,*list;
   int *nn_igroup,*nn_jgroup;
   double attempt,volume;
   Particle::OnePart iorig,jorig;
@@ -1210,14 +1297,13 @@ template < int NEARCP, int GASTALLY > void Collide::collisions_group()
   Grid::ChildInfo *cinfo = grid->cinfo;
 
   Particle::OnePart *particles = particle->particles;
-  int *next = particle->next;
   int *species2group = mixture->species2group;
 
   for (int icell = 0; icell < nglocal; icell++) {
     np = cinfo[icell].count;
     if (np <= 1) continue;
+    if (icell >= batchend) list_particles(icell);
 
-    ip = cinfo[icell].first;
     volume = cinfo[icell].volume / cinfo[icell].weight;
     if (volume == 0.0) error->one(FLERR,"Collision cell volume is zero");
 
@@ -1238,9 +1324,11 @@ template < int NEARCP, int GASTALLY > void Collide::collisions_group()
     // p2g[i][1] = index within glist[igroup] of Ith particle in plist
 
     for (i = 0; i < ngroups; i++) ngroup[i] = 0;
-    n = 0;
+    list = &partlist[cellfirst[icell-batchfirst]];
 
-    while (ip >= 0) {
+    for (n = 0; n < np; n++) {
+      prefetch_particle(&particles[list[n+NAHEAD]]);
+      ip = list[n];
       isp = particles[ip].ispecies;
       igroup = species2group[isp];
       if (ngroup[igroup] == maxgroup[igroup]) {
@@ -1253,8 +1341,6 @@ template < int NEARCP, int GASTALLY > void Collide::collisions_group()
       p2g[n][1] = ng;
       plist[n] = ip;
       ngroup[igroup]++;
-      n++;
-      ip = next[ip];
     }
 
     if (NEARCP) {
@@ -1496,7 +1582,7 @@ template < int NEARCP, int GASTALLY > void Collide::collisions_group()
 
 template < int GASTALLY > void Collide::collisions_one_ambipolar()
 {
-  int i,j,k,m,n,ip,np,nelectron,nptotal,ispecies,jspecies,tmp;
+  int i,j,k,m,n,np,nelectron,nptotal,ispecies,jspecies,tmp;
   int nattempt,reactflag;
   double attempt,volume;
   Particle::OnePart iorig,jorig;
@@ -1512,14 +1598,13 @@ template < int GASTALLY > void Collide::collisions_one_ambipolar()
   Grid::ChildInfo *cinfo = grid->cinfo;
 
   Particle::OnePart *particles = particle->particles;
-  int *next = particle->next;
   int nbytes = sizeof(Particle::OnePart);
 
   for (int icell = 0; icell < nglocal; icell++) {
     np = cinfo[icell].count;
     if (np <= 1) continue;
+    if (icell >= batchend) list_particles(icell);
 
-    ip = cinfo[icell].first;
     volume = cinfo[icell].volume / cinfo[icell].weight;
     if (volume == 0.0) error->one(FLERR,"Collision cell volume is zero");
 
@@ -1531,11 +1616,7 @@ template < int GASTALLY > void Collide::collisions_one_ambipolar()
       memory->create(plist,npmax,"collide:plist");
     }
 
-    n = 0;
-    while (ip >= 0) {
-      plist[n++] = ip;
-      ip = next[ip];
-    }
+    memcpy(plist,&partlist[cellfirst[icell-batchfirst]],np*sizeof(int));
 
     // setup elist of ionized electrons for this cell
     // create them in separate array since will never become real particles
@@ -1809,7 +1890,7 @@ template < int GASTALLY > void Collide::collisions_group_ambipolar()
   int i,j,k,m,n,ii,jj,ip,np,isp,ng;
   int pindex,ipair,igroup,jgroup,newgroup,ispecies,jspecies,tmp;
   int nattempt,reactflag,nelectron;
-  int *ni,*nj,*ilist,*jlist,*tmpvec;
+  int *ni,*nj,*ilist,*jlist,*tmpvec,*list;
   double attempt,volume;
   Particle::OnePart iorig,jorig;
   Particle::OnePart *ipart,*jpart,*kpart,*p,*ep;
@@ -1824,7 +1905,6 @@ template < int GASTALLY > void Collide::collisions_group_ambipolar()
   Grid::ChildInfo *cinfo = grid->cinfo;
 
   Particle::OnePart *particles = particle->particles;
-  int *next = particle->next;
   int nbytes = sizeof(Particle::OnePart);
   int *species2group = mixture->species2group;
   int egroup = species2group[ambispecies];
@@ -1832,8 +1912,8 @@ template < int GASTALLY > void Collide::collisions_group_ambipolar()
   for (int icell = 0; icell < nglocal; icell++) {
     np = cinfo[icell].count;
     if (np <= 1) continue;
+    if (icell >= batchend) list_particles(icell);
 
-    ip = cinfo[icell].first;
     volume = cinfo[icell].volume / cinfo[icell].weight;
     if (volume == 0.0) error->one(FLERR,"Collision cell volume is zero");
 
@@ -1866,10 +1946,12 @@ template < int GASTALLY > void Collide::collisions_group_ambipolar()
     // ngroup[egroup] = nelectron
 
     for (i = 0; i < ngroups; i++) ngroup[i] = 0;
-    n = 0;
     nelectron = 0;
+    list = &partlist[cellfirst[icell-batchfirst]];
 
-    while (ip >= 0) {
+    for (n = 0; n < np; n++) {
+      prefetch_particle(&particles[list[n+NAHEAD]]);
+      ip = list[n];
       isp = particles[ip].ispecies;
       igroup = species2group[isp];
       if (ngroup[igroup] == maxgroup[igroup]) {
@@ -1900,9 +1982,6 @@ template < int GASTALLY > void Collide::collisions_group_ambipolar()
         glist[egroup][ng] = nelectron-1;
         ngroup[egroup]++;
       }
-
-      n++;
-      ip = next[ip];
     }
 
     // attempt = exact collision attempt count for a pair of groups
