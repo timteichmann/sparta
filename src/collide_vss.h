@@ -21,6 +21,8 @@ CollideStyle(vss,CollideVSS)
 #ifndef SPARTA_COLLIDE_VSS_H
 #define SPARTA_COLLIDE_VSS_H
 
+#include "stdint.h"
+#include "string.h"
 #include "collide.h"
 #include "particle.h"
 
@@ -78,6 +80,14 @@ class CollideVSS : public Collide {
   double vr_indice;
   double **prefactor; // static portion of collision attempt frequency
 
+  // tables for an estimate of vr2^(1-omega), see power_estimate()
+
+  enum{NMANTISSA=128,NEXPONENT=128};
+  double **powtable;   // one table per value of omega:
+                       //   powers of NMANTISSA+1 numbers from 1 to 2, then
+                       //   those of NEXPONENT powers of 2
+  int **pow2table;     // table of each pair of species, -1 if none
+
   struct State precoln;       // state before collision
   struct State postcoln;      // state after collision
 
@@ -94,6 +104,37 @@ class CollideVSS : public Collide {
   void EEXCHANGE_ReactingEDisposal(Particle::OnePart *,
                                    Particle::OnePart *,
                                    Particle::OnePart *);
+
+  void setup_powtable();
+
+  // estimate of X^(1-omega) for the omega of table M: the power of the
+  //   mantissa of X, interpolated linearly, times that of its exponent
+  // the relative error of the interpolation is below
+  //   |omega (1-omega)| / (8 NMANTISSA^2) < 2e-5
+  // return 0 if X is outside the table, else 1
+
+  int power_estimate(int m, double x, double &p)
+  {
+    uint64_t bits;
+    memcpy(&bits,&x,sizeof(double));
+
+    // exponent of X including the sign bit, so negative X is outside
+
+    int iexp = static_cast<int> (bits >> 52) - 1023 + NEXPONENT/2;
+    if (m < 0 || iexp < 0 || iexp >= NEXPONENT) return 0;
+
+    // fraction of X in units of the table spacing
+
+    double f = static_cast<double>
+      (static_cast<int64_t> (bits & 0xfffffffffffffULL)) *
+      (NMANTISSA/4503599627370496.0);
+    int k = static_cast<int> (f);
+    f -= k;
+
+    const double *table = powtable[m];
+    p = (table[k] + f*(table[k+1]-table[k])) * table[NMANTISSA+1+iexp];
+    return 1;
+  }
 
   double sample_bl(RanKnuth *, double, double);
   double eff_vib_dof(double, double);

@@ -38,6 +38,7 @@ enum{CONSTANT,VARIABLE};
 
 #define MAXLINE 1024
 #define EPSZERO 1.0e-14
+#define POWTOL 1.0e-4     // more than the relative error of power_estimate()
 
 /* ---------------------------------------------------------------------- */
 
@@ -75,6 +76,8 @@ CollideVSS::CollideVSS(SPARTA *sparta, int narg, char **arg) :
   // allocate per-species prefactor array
 
   memory->create(prefactor,nparams,nparams,"collide:prefactor");
+
+  setup_powtable();
 }
 
 /* ---------------------------------------------------------------------- */
@@ -85,6 +88,8 @@ CollideVSS::~CollideVSS()
 
   memory->destroy(params);
   memory->destroy(prefactor);
+  memory->destroy(powtable);
+  memory->destroy(pow2table);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -196,6 +201,44 @@ double CollideVSS::attempt_collision(int icell, int igroup, int jgroup,
 }
 
 /* ----------------------------------------------------------------------
+   tables for power_estimate(), one for each value of omega
+   none for unusual values, for which the estimate might not be accurate
+------------------------------------------------------------------------- */
+
+void CollideVSS::setup_powtable()
+{
+  memory->create(pow2table,nparams,nparams,"collide:pow2table");
+
+  // omegas = the different values of omega
+
+  int n = 0;
+  double *omegas = new double[nparams*(nparams+1)/2];
+
+  for (int i = 0; i < nparams; i++)
+    for (int j = i; j < nparams; j++) {
+      double omega = params[i][j].omega;
+      int m = -1;
+      if (omega >= 0.0 && omega <= 2.0) {
+        for (m = 0; m < n; m++)
+          if (omegas[m] == omega) break;
+        if (m == n) omegas[n++] = omega;
+      }
+      pow2table[i][j] = pow2table[j][i] = m;
+    }
+
+  memory->create(powtable,MAX(n,1),NMANTISSA+1+NEXPONENT,"collide:powtable");
+
+  for (int m = 0; m < n; m++) {
+    for (int k = 0; k <= NMANTISSA; k++)
+      powtable[m][k] = pow(1.0 + 1.0*k/NMANTISSA,1.0-omegas[m]);
+    for (int k = 0; k < NEXPONENT; k++)
+      powtable[m][NMANTISSA+1+k] = pow(2.0,(k-NEXPONENT/2)*(1.0-omegas[m]));
+  }
+
+  delete [] omegas;
+}
+
+/* ----------------------------------------------------------------------
    determine if collision actually occurs
    1 = yes, 0 = no
    update vremax either way
@@ -218,15 +261,37 @@ int CollideVSS::test_collision(int icell, int igroup, int jgroup,
   if (vr2 < EPSZERO && params[ispecies][jspecies].omega >= 1.0)
     return 0;
 
-  double vro = pow(vr2,1.0-params[ispecies][jspecies].omega);
-
   // although the vremax is calculated for the group,
   // the individual collisions calculated species dependent vre
 
-  double vre = vro*prefactor[ispecies][jspecies];
-  vremax[icell][igroup][jgroup] = MAX(vre,vremax[icell][igroup][jgroup]);
-  if (vremax[icell][igroup][jgroup] == 0.0) return 0;
-  if (vre/vremax[icell][igroup][jgroup] < random->uniform()) return 0;
+  double &vrm = vremax[icell][igroup][jgroup];
+  double omega = params[ispecies][jspecies].omega;
+  double vre;
+
+  // most attempts are decided by an estimate of vre with a relative error
+  //   below POWTOL, since it is below vremax and not close to the random
+  //   fraction of it; the others need the power itself, so that the
+  //   result is the same as without the estimate
+
+  if (power_estimate(pow2table[ispecies][jspecies],vr2,vre)) {
+    vre *= prefactor[ispecies][jspecies];
+    if (vre*(1.0+POWTOL) < vrm) {
+      double rn = random->uniform();
+      double diff = vre - rn*vrm;
+      if (fabs(diff) <= POWTOL*vre) {
+        vre = pow(vr2,1.0-omega) * prefactor[ispecies][jspecies];
+        diff = (vre/vrm < rn) ? -1.0 : 1.0;
+      }
+      if (diff < 0.0) return 0;
+      precoln.vr2 = vr2;
+      return 1;
+    }
+  }
+
+  vre = pow(vr2,1.0-omega) * prefactor[ispecies][jspecies];
+  vrm = MAX(vre,vrm);
+  if (vrm == 0.0) return 0;
+  if (vre/vrm < random->uniform()) return 0;
   precoln.vr2 = vr2;
   return 1;
 }
